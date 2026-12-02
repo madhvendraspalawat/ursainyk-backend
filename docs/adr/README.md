@@ -15,3 +15,4 @@ One file per decision, numbered, never edited after acceptance — supersede wit
 - [ADR-0011](./0011-product-name-ursainyk.md) — Product name is Ursainyk
 - [ADR-0012](./0012-audit-chain-and-decision-capture.md) — Hash-chained audit, two-tier visibility, decision capture for AI training
 - [ADR-0013](./0013-billing-line-uniqueness.md) — One ledger line per placement, period and kind; billing runs are additive
+- [ADR-0014](./0014-placement-uniqueness.md) — One placement per candidate and requirement; creating one is create-or-get
