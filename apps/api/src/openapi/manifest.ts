@@ -301,7 +301,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'patch',
     path: '/placements/{id}/stage',
     tag: 'placements',
-    summary: 'Advance pipeline (forward-only; JOINED stamps joinedAt)',
+    summary:
+      'Advance pipeline (forward-only). JOINED stamps joinedAt: now, or the optional joinedOn date (not future, at most 31 days before the placement was created)',
     permission: 'placement:update',
     body: c.PlacementStageSchema,
   },
@@ -361,7 +362,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/verifications',
     tag: 'verification',
-    summary: 'Submit immutable monthly fact (drives all money)',
+    summary:
+      'Submit immutable monthly fact (drives all money). JOINED placements only; period from the joining month up to the current India-time month',
     permission: 'verification:create',
     body: c.VerificationCreateSchema,
   },
@@ -369,7 +371,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'get',
     path: '/verifications/due',
     tag: 'verification',
-    summary: 'JOINED placements missing this period',
+    summary:
+      'Placements joined by the end of the period and missing its fact; 400 for a future period',
     permission: 'verification:create',
     query: c.VerificationDueQuerySchema,
   },
@@ -410,7 +413,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/billing/runs',
     tag: 'billing',
-    summary: 'Run billing for a period (idempotent, append-only ledger)',
+    summary:
+      'Run billing for a period that has ended in India time (idempotent, append-only ledger); 400 for the month in progress or a future month',
     permission: 'invoice:create',
     body: c.BillingRunSchema,
     response: c.BillingRunResultSchema,

@@ -2017,7 +2017,7 @@
         "tags": [
           "placements"
         ],
-        "summary": "Advance pipeline (forward-only; JOINED stamps joinedAt)",
+        "summary": "Advance pipeline (forward-only). JOINED stamps joinedAt: now, or the optional joinedOn date (not future, at most 31 days before the placement was created)",
         "operationId": "patch_placements_id_stage",
         "security": [
           {
@@ -2066,6 +2066,11 @@
                       "PLACED",
                       "JOINED"
                     ]
+                  },
+                  "joinedOn": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
                   }
                 },
                 "required": [
@@ -2446,7 +2451,7 @@
         "tags": [
           "verification"
         ],
-        "summary": "Submit immutable monthly fact (drives all money)",
+        "summary": "Submit immutable monthly fact (drives all money). JOINED placements only; period from the joining month up to the current India-time month",
         "operationId": "post_verifications",
         "security": [
           {
@@ -2516,7 +2521,7 @@
         "tags": [
           "verification"
         ],
-        "summary": "JOINED placements missing this period",
+        "summary": "Placements joined by the end of the period and missing its fact; 400 for a future period",
         "operationId": "get_verifications_due",
         "security": [
           {
@@ -2788,7 +2793,7 @@
         "tags": [
           "billing"
         ],
-        "summary": "Run billing for a period (idempotent, append-only ledger)",
+        "summary": "Run billing for a period that has ended in India time (idempotent, append-only ledger); 400 for the month in progress or a future month",
         "operationId": "post_billing_runs",
         "security": [
           {

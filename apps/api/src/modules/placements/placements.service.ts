@@ -12,7 +12,9 @@ import {
   type Placement,
   type Prisma,
 } from '@ursainyk/db';
+import { addDays, istDate, istNoon } from '@ursainyk/engine-billing';
 import { scopeOf } from '@ursainyk/rbac';
+import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -27,6 +29,9 @@ const STAGE_ORDER = [
 ] as const;
 type Stage = (typeof STAGE_ORDER)[number];
 
+/** How far before a placement's creation a centre may date the joining (owner decision, 2026-12-02). */
+const JOINED_LOOKBACK_DAYS = 31;
+
 /** ESM pipeline (met → suitable → callback → placed → joined). Territory-scoped both layers. */
 @Injectable()
 export class PlacementsService {
@@ -34,6 +39,7 @@ export class PlacementsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly clock: Clock,
   ) {}
 
   /**
@@ -156,12 +162,21 @@ export class PlacementsService {
     return { placement, created: count === 1 };
   }
 
-  /** Forward-only pipeline; JOINED stamps joinedAt and emits placement.joined. */
+  /**
+   * Forward-only pipeline; JOINED stamps joinedAt and emits placement.joined.
+   *
+   * `joinedOn` is the real joining date when the centre records it late. The
+   * joining month is the first month that can be verified and billed, so the
+   * date is bounded: not in the future, and at most JOINED_LOOKBACK_DAYS
+   * before the placement was entered. Compared as India calendar dates.
+   */
   async setStage(
     actor: AuthUser,
     id: string,
     stage: Stage,
+    joinedOn?: string,
   ): Promise<Placement> {
+    const now = this.clock.now();
     const updated = await withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
@@ -176,9 +191,27 @@ export class PlacementsService {
           throw new BadRequestException(
             `pipeline is forward-only (${row.stage} → ${stage})`,
           );
+        let joinedAt: Date | undefined;
+        if (stage === 'JOINED') {
+          if (joinedOn !== undefined) {
+            if (joinedOn > istDate(now))
+              throw new BadRequestException('joinedOn is in the future');
+            const earliest = addDays(
+              istDate(row.createdAt),
+              -JOINED_LOOKBACK_DAYS,
+            );
+            if (joinedOn < earliest)
+              throw new BadRequestException(
+                `joinedOn can be at most ${JOINED_LOOKBACK_DAYS} days before the placement was created (earliest ${earliest})`,
+              );
+            joinedAt = istNoon(joinedOn);
+          } else {
+            joinedAt = now;
+          }
+        }
         const next = await tx.placement.update({
           where: { id },
-          data: { stage, ...(stage === 'JOINED' && { joinedAt: new Date() }) },
+          data: { stage, ...(joinedAt && { joinedAt }) },
         });
         if (stage === 'JOINED')
           await this.outbox.emit('placement.joined', { placementId: id }, tx);
@@ -191,7 +224,7 @@ export class PlacementsService {
       action: 'placement.stage',
       entity: 'Placement',
       entityId: id,
-      data: { stage },
+      data: { stage, ...(joinedOn !== undefined && { joinedOn }) },
     });
     return updated;
   }

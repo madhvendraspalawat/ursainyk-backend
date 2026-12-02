@@ -8,3 +8,4 @@ export * from './requirements';
 export * from './placements';
 export * from './billing';
 export * from './documents';
+export * from './period';

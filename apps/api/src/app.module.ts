@@ -20,6 +20,7 @@ import { I18nModule } from './modules/i18n/i18n.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { ConfigModule } from './modules/config/config.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { ClockModule } from './common/clock';
 
 /**
  * Modular monolith (ADR-0002): one bounded-context module per folder under ./modules.
@@ -34,6 +35,7 @@ import { AdminModule } from './modules/admin/admin.module';
       skipIf: () => process.env.THROTTLE_DISABLED === '1',
     }),
     PrismaModule,
+    ClockModule,
     IdentityModule,
     CandidatesModule,
     DocumentsModule,

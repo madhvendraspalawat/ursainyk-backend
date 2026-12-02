@@ -51,8 +51,8 @@ export class PlacementsController {
     @Body() body: unknown,
     @CurrentUser() actor: AuthUser,
   ) {
-    const { stage } = PlacementStageSchema.parse(body);
-    return this.placements.setStage(actor, IdSchema.parse(id), stage);
+    const { stage, joinedOn } = PlacementStageSchema.parse(body);
+    return this.placements.setStage(actor, IdSchema.parse(id), stage, joinedOn);
   }
 
   @Get()
