@@ -40,10 +40,20 @@ export class DecisionService {
    * conflict, which inside a transaction would abort the whole thing.
    */
   async pseudonymFor(subjectType: string, subjectId: string): Promise<string> {
-    const pseudonym = await this.prisma.db.subjectPseudonym.upsert({
-      where: { subjectType_subjectId: { subjectType, subjectId } },
-      update: {},
-      create: { subjectType, subjectId },
+    const where = { subjectType_subjectId: { subjectType, subjectId } };
+    const existing = await this.prisma.db.subjectPseudonym.findUnique({
+      where,
+    });
+    if (existing) return existing.key;
+    // Two requests about a subject seen for the first time can both get
+    // here. ON CONFLICT DO NOTHING lets the second one lose quietly and read
+    // the winner's row; an upsert would fail it with a unique violation.
+    await this.prisma.db.subjectPseudonym.createMany({
+      data: [{ subjectType, subjectId }],
+      skipDuplicates: true,
+    });
+    const pseudonym = await this.prisma.db.subjectPseudonym.findUniqueOrThrow({
+      where,
     });
     return pseudonym.key;
   }
