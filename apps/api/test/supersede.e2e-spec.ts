@@ -89,6 +89,21 @@ describe('verification facts: supersession (e2e)', () => {
       const { placementId } = await seedBillablePlacement(PERIOD);
       const original = await currentFact(placementId, PERIOD);
       await seedSupersedingFact(placementId, PERIOD, 'LEFT');
+      // A second, otherwise valid, correction of the same original fact.
+      const second = await db().verificationCorrection.create({
+        data: {
+          placementId,
+          period: PERIOD,
+          targetVerificationId: original.id,
+          fromOutcome: 'ACTIVE',
+          toOutcome: 'WON_BACK',
+          direction: 'NEUTRAL',
+          status: 'APPLIED',
+          reasonCode: 'DATA_ENTRY_ERROR',
+          requestedById: original.submittedById,
+          idempotencyKey: `sup-twice-${RUN}`,
+        },
+      });
       await expect(
         db().verification.create({
           data: {
@@ -98,6 +113,7 @@ describe('verification facts: supersession (e2e)', () => {
             submittedById: original.submittedById,
             revision: 2,
             supersedesId: original.id, // already superseded
+            correctionId: second.id,
           },
         }),
       ).rejects.toMatchObject({ code: 'P2002' });

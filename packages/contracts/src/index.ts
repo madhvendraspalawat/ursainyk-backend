@@ -9,3 +9,4 @@ export * from './placements';
 export * from './billing';
 export * from './documents';
 export * from './period';
+export * from './verification-corrections';

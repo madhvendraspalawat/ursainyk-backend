@@ -10,6 +10,7 @@ import {
   type Db,
   type Verification,
 } from '@ursainyk/db';
+import { correctionDirection } from '@ursainyk/engine-billing';
 import { AppModule } from '../src/app.module';
 import { Clock } from '../src/common/clock';
 import { ZodExceptionFilter } from '../src/zod-exception.filter';
@@ -256,7 +257,8 @@ export async function currentFact(
 
 /**
  * Supersede the current fact for a placement and period with `outcome`,
- * written straight to the database. For tests of what READS facts; the
+ * written straight to the database, with the correction row the database
+ * requires behind it (ADR-0015). For tests of what READS facts; the
  * correction API has its own suite.
  */
 export async function seedSupersedingFact(
@@ -265,6 +267,38 @@ export async function seedSupersedingFact(
   outcome: 'ACTIVE' | 'LEFT' | 'WON_BACK',
 ): Promise<Verification> {
   const current = await currentFact(placementId, period);
+  const direction = correctionDirection(current.outcome, outcome);
+  const n = String(++seedCounter).padStart(3, '0');
+  let correction = await db().verificationCorrection.create({
+    data: {
+      placementId,
+      period,
+      targetVerificationId: current.id,
+      fromOutcome: current.outcome,
+      toOutcome: outcome,
+      direction,
+      status: direction === 'UP' ? 'PENDING' : 'APPLIED',
+      openKey: direction === 'UP' ? `pending:${placementId}:${period}` : null,
+      reasonCode: 'DATA_ENTRY_ERROR',
+      requestedById: current.submittedById,
+      idempotencyKey: `seed-${RUN}-${n}`,
+    },
+  });
+  if (direction === 'UP') {
+    // An upward change only takes effect once someone else approves it.
+    const approver = await db().user.findUniqueOrThrow({
+      where: { email: 'finance@dev.local' },
+    });
+    correction = await db().verificationCorrection.update({
+      where: { id: correction.id },
+      data: {
+        status: 'APPROVED',
+        decidedById: approver.id,
+        decidedAt: new Date(),
+        openKey: null,
+      },
+    });
+  }
   return db().verification.create({
     data: {
       placementId,
@@ -273,8 +307,60 @@ export async function seedSupersedingFact(
       submittedById: current.submittedById,
       revision: current.revision + 1,
       supersedesId: current.id,
+      correctionId: correction.id,
     },
   });
+}
+
+/**
+ * A portal user with the dev password, for roles and memberships the seed
+ * does not provide (a second centre's staff, an approver who also sits in a
+ * centre). Reuses the seed user's password hash, so `login` works.
+ */
+export async function seedPortalUser(opts: {
+  roles: ('ESM_CENTRE' | 'FINANCE' | 'OPS' | 'ESM_MANAGER')[];
+  centreId?: string;
+}): Promise<{ id: string; email: string }> {
+  const n = String(++seedCounter).padStart(3, '0');
+  const email = `e2e-${RUN}-${n}@dev.local`;
+  const template = await db().user.findUniqueOrThrow({
+    where: { email: 'esm@dev.local' },
+    include: { credential: true },
+  });
+  const user = await db().user.create({
+    data: {
+      kind: 'PORTAL',
+      email,
+      name: `E2E User ${n}`,
+      credential: {
+        create: { passwordHash: template.credential!.passwordHash },
+      },
+      roles: { create: opts.roles.map((role) => ({ role })) },
+      ...(opts.centreId && {
+        centreMemberships: { create: [{ centreId: opts.centreId }] },
+      }),
+    },
+  });
+  return { id: user.id, email };
+}
+
+/** A second territory with its own centre, for cross-territory fences. */
+export async function seedOtherCentre(): Promise<{
+  territoryId: string;
+  centreId: string;
+}> {
+  const n = String(++seedCounter).padStart(3, '0');
+  const territory = await db().territory.create({
+    data: { code: `E2E-T-${RUN}-${n}`, name: `E2E Territory ${n}` },
+  });
+  const centre = await db().esmCentre.create({
+    data: {
+      code: `E2E-C-${RUN}-${n}`,
+      name: `E2E Centre ${n}`,
+      territories: { create: [{ territoryId: territory.id }] },
+    },
+  });
+  return { territoryId: territory.id, centreId: centre.id };
 }
 
 /**
