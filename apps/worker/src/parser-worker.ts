@@ -14,7 +14,7 @@ export const PARSER_QUEUE = 'parser';
 
 /**
  * Async résumé parsing (ADR-0008): download from S3, run the parser behind
- * the interface (Claude vision when ANTHROPIC_API_KEY is set, deterministic
+ * the interface (Gemini vision when GEMINI_API_KEY is set, deterministic
  * stub otherwise), and PROPOSE fields onto the candidate — only where the
  * human hasn't already written something. Parser output is never
  * authoritative; the Reviewer gate decides. At-least-once safe: reprocessing
