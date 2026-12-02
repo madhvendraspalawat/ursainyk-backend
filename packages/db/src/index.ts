@@ -44,9 +44,24 @@ function sanitizeUuid(id: string): string {
 export async function withGlobalScope<T>(
   db: PrismaClient,
   fn: (tx: Parameters<Parameters<PrismaClient['$transaction']>[0]>[0]) => Promise<T>,
+  options?: ScopeTransactionOptions,
 ): Promise<T> {
   return db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL app.territory_ids = '*'`);
     return fn(tx);
-  });
+  }, options);
+}
+
+/**
+ * Timing only. The isolation level is deliberately not configurable: scoped
+ * transactions may write AuditLog rows, and the audit chain trigger reads the
+ * previous row's hash after taking its lock, which is only correct under
+ * READ COMMITTED (a snapshot isolation level would read a stale hash and fork
+ * the chain). `ON CONFLICT DO NOTHING` inserts rely on READ COMMITTED too.
+ */
+export interface ScopeTransactionOptions {
+  /** Max ms the transaction may run before Prisma aborts it (default 5000). */
+  timeout?: number;
+  /** Max ms to wait for a connection from the pool (default 2000). */
+  maxWait?: number;
 }

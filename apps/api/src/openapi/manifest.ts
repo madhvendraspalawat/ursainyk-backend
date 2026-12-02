@@ -19,6 +19,8 @@ export interface EndpointSpec {
   query?: ZodType;
   response?: ZodType;
   responseDescription?: string;
+  /** HTTP status of the success response. Defaults to 200. */
+  successStatus?: 200 | 201 | 202 | 204;
 }
 
 const uuidParam = (name: string) => ({ name, schema: z.string().uuid() });
@@ -394,6 +396,10 @@ export const ENDPOINTS: EndpointSpec[] = [
     summary: 'Run billing for a period (idempotent, append-only ledger)',
     permission: 'invoice:create',
     body: c.BillingRunSchema,
+    response: c.BillingRunResultSchema,
+    responseDescription:
+      'Lines appended by this run. Rerunning a period writes only missing lines.',
+    successStatus: 201,
   },
   {
     method: 'get',

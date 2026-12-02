@@ -3,7 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { createPrismaClient, type Db } from '@ursainyk/db';
+import { createPrismaClient, withGlobalScope, type Db } from '@ursainyk/db';
 import { AppModule } from '../src/app.module';
 import { ZodExceptionFilter } from '../src/zod-exception.filter';
 
@@ -124,4 +124,65 @@ export async function seedIds() {
   });
   const org = await db().contractorOrg.findFirstOrThrow();
   return { territoryId: territory.id, centreId: centre.id, orgId: org.id };
+}
+
+let seedCounter = 0;
+
+/**
+ * A verified, billable placement for `period`, written straight to the
+ * database: the billing suites need many of them and the HTTP golden path
+ * (flow.e2e-spec) already covers how one comes to exist. Runs under the
+ * global scope so it does not rely on the e2e role bypassing row security.
+ * Synthetic data only.
+ */
+export async function seedBillablePlacement(
+  period: string,
+  opts: { outcome?: 'ACTIVE' | 'LEFT' | 'WON_BACK'; withCentre?: boolean } = {},
+): Promise<{ placementId: string; orgId: string; centreId: string | null }> {
+  const { territoryId, centreId, orgId } = await seedIds();
+  const esm = await db().user.findUniqueOrThrow({
+    where: { email: 'esm@dev.local' },
+  });
+  const n = String(++seedCounter).padStart(3, '0');
+  const placementCentreId = opts.withCentre === false ? null : centreId;
+  return withGlobalScope(db(), async (tx) => {
+    const candidate = await tx.candidate.create({
+      data: {
+        name: `Billing Seed ${RUN}-${n}`,
+        phone: `+9195${RUN}${n}`,
+        languages: ['en'],
+        territoryId,
+        centreId: placementCentreId,
+        status: 'APPROVED',
+      },
+    });
+    const requirement = await tx.requirement.create({
+      data: {
+        orgId,
+        roleTitle: `Billing Seed Req ${RUN}-${n}`,
+        headcount: 1,
+        territoryId,
+      },
+    });
+    const placement = await tx.placement.create({
+      data: {
+        candidateId: candidate.id,
+        requirementId: requirement.id,
+        territoryId,
+        centreId: placementCentreId,
+        stage: 'JOINED',
+        joinedAt: new Date(),
+        createdById: esm.id,
+      },
+    });
+    await tx.verification.create({
+      data: {
+        placementId: placement.id,
+        period,
+        outcome: opts.outcome ?? 'ACTIVE',
+        submittedById: esm.id,
+      },
+    });
+    return { placementId: placement.id, orgId, centreId: placementCentreId };
+  });
 }

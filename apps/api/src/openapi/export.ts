@@ -50,7 +50,7 @@ for (const e of ENDPOINTS) {
       ...(e.query ? queryParams(e.query) : []),
     ],
     responses: {
-      '200': {
+      [String(e.successStatus ?? 200)]: {
         description: e.responseDescription ?? 'Success',
         ...(e.response && {
           content: { 'application/json': { schema: toSchema(e.response) } },

@@ -5,10 +5,41 @@ const PeriodSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'period is YYYY
 
 export const BillingRunSchema = z.object({
   period: PeriodSchema,
-  /** Client-supplied — rerunning with the same key writes nothing twice (ADR-0005). */
+  /**
+   * Client-supplied correlation id, recorded in the audit log. It does not
+   * decide what gets billed: the ledger allows one line per placement, period
+   * and kind, so any rerun of a month writes only lines that are missing
+   * (ADR-0013).
+   */
   idempotencyKey: z.string().min(8).max(100),
 });
 export type BillingRun = z.infer<typeof BillingRunSchema>;
+
+/** Paise as a decimal string: amounts are BigInt server-side (ADR-0005). */
+const PaiseSchema = z.string().regex(/^\d+$/, 'integer paise as a string');
+const BillingTotalsSchema = z.object({
+  invoicedPaise: PaiseSchema,
+  payoutPaise: PaiseSchema,
+});
+
+export const BillingRunResultSchema = z.object({
+  runId: z.string().uuid(),
+  period: PeriodSchema,
+  /** Ledger lines this run appended. */
+  linesWritten: z.number().int().min(0),
+  /** Lines already in the ledger for this period, left untouched. */
+  linesSkipped: z.number().int().min(0),
+  /** Sum of the lines this run appended. */
+  writtenTotals: BillingTotalsSchema,
+  /** Sum of every ledger line for the period after this run. */
+  periodLedgerTotals: BillingTotalsSchema,
+  totals: BillingTotalsSchema.meta({
+    deprecated: true,
+    description:
+      'Every billable fact priced at the current rates. Not what was written and, after a rate change, not what the ledger holds. Use writtenTotals or periodLedgerTotals.',
+  }),
+});
+export type BillingRunResult = z.infer<typeof BillingRunResultSchema>;
 
 export const LedgerQuerySchema = z.object({
   period: PeriodSchema.optional(),
