@@ -129,46 +129,69 @@ export async function seedIds() {
 let seedCounter = 0;
 
 /**
- * A verified, billable placement for `period`, written straight to the
- * database: the billing suites need many of them and the HTTP golden path
- * (flow.e2e-spec) already covers how one comes to exist. Runs under the
- * global scope so it does not rely on the e2e role bypassing row security.
+ * An APPROVED candidate and an OPEN requirement in the seed territory, with
+ * no placement between them yet. Written straight to the database under the
+ * global scope, so it does not rely on the e2e role bypassing row security.
  * Synthetic data only.
  */
-export async function seedBillablePlacement(
-  period: string,
-  opts: { outcome?: 'ACTIVE' | 'LEFT' | 'WON_BACK'; withCentre?: boolean } = {},
-): Promise<{ placementId: string; orgId: string; centreId: string | null }> {
+export async function seedPlaceablePair(): Promise<{
+  candidateId: string;
+  requirementId: string;
+  territoryId: string;
+  centreId: string;
+  orgId: string;
+}> {
   const { territoryId, centreId, orgId } = await seedIds();
-  const esm = await db().user.findUniqueOrThrow({
-    where: { email: 'esm@dev.local' },
-  });
   const n = String(++seedCounter).padStart(3, '0');
-  const placementCentreId = opts.withCentre === false ? null : centreId;
   return withGlobalScope(db(), async (tx) => {
     const candidate = await tx.candidate.create({
       data: {
-        name: `Billing Seed ${RUN}-${n}`,
+        name: `Seed Candidate ${RUN}-${n}`,
         phone: `+9195${RUN}${n}`,
         languages: ['en'],
         territoryId,
-        centreId: placementCentreId,
+        centreId,
         status: 'APPROVED',
       },
     });
     const requirement = await tx.requirement.create({
       data: {
         orgId,
-        roleTitle: `Billing Seed Req ${RUN}-${n}`,
+        roleTitle: `Seed Req ${RUN}-${n}`,
         headcount: 1,
         territoryId,
       },
     });
+    return {
+      candidateId: candidate.id,
+      requirementId: requirement.id,
+      territoryId,
+      centreId,
+      orgId,
+    };
+  });
+}
+
+/**
+ * A verified, billable placement for `period`, written straight to the
+ * database: the billing suites need many of them and the HTTP golden path
+ * (flow.e2e-spec) already covers how one comes to exist.
+ */
+export async function seedBillablePlacement(
+  period: string,
+  opts: { outcome?: 'ACTIVE' | 'LEFT' | 'WON_BACK'; withCentre?: boolean } = {},
+): Promise<{ placementId: string; orgId: string; centreId: string | null }> {
+  const pair = await seedPlaceablePair();
+  const esm = await db().user.findUniqueOrThrow({
+    where: { email: 'esm@dev.local' },
+  });
+  const placementCentreId = opts.withCentre === false ? null : pair.centreId;
+  return withGlobalScope(db(), async (tx) => {
     const placement = await tx.placement.create({
       data: {
-        candidateId: candidate.id,
-        requirementId: requirement.id,
-        territoryId,
+        candidateId: pair.candidateId,
+        requirementId: pair.requirementId,
+        territoryId: pair.territoryId,
         centreId: placementCentreId,
         stage: 'JOINED',
         joinedAt: new Date(),
@@ -183,6 +206,10 @@ export async function seedBillablePlacement(
         submittedById: esm.id,
       },
     });
-    return { placementId: placement.id, orgId, centreId: placementCentreId };
+    return {
+      placementId: placement.id,
+      orgId: pair.orgId,
+      centreId: placementCentreId,
+    };
   });
 }

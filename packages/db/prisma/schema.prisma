@@ -433,6 +433,8 @@ enum PlacementStage {
 }
 
 /// Territory-scoped by RLS like Candidate (policy in the migration).
+/// One placement per candidate and requirement (ADR-0014): a second request
+/// for the same pair continues the existing row, it never creates another.
 model Placement {
   id            String         @id @default(uuid(7))
   candidateId   String
@@ -451,6 +453,7 @@ model Placement {
 
   verifications Verification[]
 
+  @@unique([candidateId, requirementId])
   @@index([territoryId, stage])
   @@index([requirementId])
   @@index([candidateId])

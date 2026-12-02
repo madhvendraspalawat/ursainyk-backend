@@ -2,11 +2,14 @@ import {
   Body,
   Controller,
   Get,
+  HttpStatus,
   Param,
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   PlacementCreateSchema,
   PlacementListQuerySchema,
@@ -25,9 +28,20 @@ export class PlacementsController {
 
   @Post()
   @Require('placement:create')
-  create(@Body() body: unknown, @CurrentUser() actor: AuthUser) {
+  async create(
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const { candidateId, requirementId } = PlacementCreateSchema.parse(body);
-    return this.placements.create(actor, candidateId, requirementId);
+    const { placement, created } = await this.placements.create(
+      actor,
+      candidateId,
+      requirementId,
+    );
+    // 201 for a new placement, 200 when the pair already had one (ADR-0014).
+    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
+    return placement;
   }
 
   @Patch(':id/stage')

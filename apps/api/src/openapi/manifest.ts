@@ -21,6 +21,8 @@ export interface EndpointSpec {
   responseDescription?: string;
   /** HTTP status of the success response. Defaults to 200. */
   successStatus?: 200 | 201 | 202 | 204;
+  /** Further success statuses carrying the same response body. */
+  alsoSuccess?: { status: 200 | 201 | 202; description: string }[];
 }
 
 const uuidParam = (name: string) => ({ name, schema: z.string().uuid() });
@@ -281,9 +283,19 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/placements',
     tag: 'placements',
-    summary: 'Create placement (APPROVED candidate × OPEN requirement)',
+    summary:
+      'Create placement (APPROVED candidate × OPEN requirement); returns the existing one if the pair already has it',
     permission: 'placement:create',
     body: c.PlacementCreateSchema,
+    responseDescription: 'Placement created',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 200,
+        description:
+          'The candidate and requirement already had a placement; it is returned unchanged',
+      },
+    ],
   },
   {
     method: 'patch',
@@ -322,15 +334,20 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/matching/suggestions/{id}/accept',
     tag: 'matching',
-    summary: 'ESM accepts → placement',
+    summary:
+      'ESM accepts → placement (also needs placement:create; repeating an accept returns the same result)',
     permission: 'match_suggestion:update',
+    response: c.SuggestionDecisionResultSchema,
+    successStatus: 201,
   },
   {
     method: 'post',
     path: '/matching/suggestions/{id}/dismiss',
     tag: 'matching',
-    summary: 'ESM dismisses',
+    summary: 'ESM dismisses (400 if already accepted or dismissed)',
     permission: 'match_suggestion:update',
+    response: c.SuggestionDecisionResultSchema,
+    successStatus: 201,
   },
   {
     method: 'get',

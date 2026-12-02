@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -9,6 +10,7 @@ import {
   withGlobalScope,
   withTerritoryScope,
   type Placement,
+  type Prisma,
 } from '@ursainyk/db';
 import { scopeOf } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
@@ -34,56 +36,124 @@ export class PlacementsService {
     private readonly outbox: OutboxService,
   ) {}
 
+  /**
+   * Create-or-get on the (candidate, requirement) pair (ADR-0014). A repeat
+   * request (double click, offline replay, a suggestion accepted after a
+   * direct create) returns the existing placement instead of making a second
+   * one that would be verified and billed separately.
+   */
   async create(
     actor: AuthUser,
     candidateId: string,
     requirementId: string,
-  ): Promise<Placement> {
-    const created = await withTerritoryScope(
+  ): Promise<{ placement: Placement; created: boolean }> {
+    return withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
       async (tx) => {
-        const candidate = await tx.candidate.findFirst({
-          where: { id: candidateId, territoryId: { in: actor.territoryIds } },
-        });
-        if (!candidate) throw new NotFoundException('candidate not found');
-        if (candidate.status !== 'APPROVED')
-          throw new BadRequestException('candidate must be APPROVED');
-        const requirement = await tx.requirement.findFirst({
-          where: {
-            id: requirementId,
-            territoryId: { in: actor.territoryIds },
-            status: 'OPEN',
-          },
-        });
-        if (!requirement) throw new NotFoundException('requirement not found');
-
-        const centre = await tx.centreTerritory.findFirst({
-          where: {
-            territoryId: candidate.territoryId ?? undefined,
-            centre: { members: { some: { userId: actor.userId } } },
-          },
-          select: { centreId: true },
-        });
-        return tx.placement.create({
-          data: {
-            candidateId,
-            requirementId,
-            territoryId: candidate.territoryId,
-            centreId: centre?.centreId ?? null,
-            createdById: actor.userId,
-          },
-        });
+        const result = await this.createInTx(
+          tx,
+          actor,
+          candidateId,
+          requirementId,
+        );
+        // Last statement: the audit chain lock is held from here to commit.
+        if (result.created)
+          await this.auditCreated(actor, result.placement.id, tx);
+        return result;
       },
     );
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action: 'placement.create',
-      entity: 'Placement',
-      entityId: created.id,
+  }
+
+  /** Audit row for a placement that was really created. Call inside the creating transaction. */
+  auditCreated(
+    actor: AuthUser,
+    placementId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<bigint> {
+    return this.audit.record(
+      {
+        actorType: 'user',
+        actorId: actor.userId,
+        action: 'placement.create',
+        entity: 'Placement',
+        entityId: placementId,
+      },
+      tx,
+    );
+  }
+
+  /**
+   * The create-or-get itself, for callers that own the transaction (matching
+   * accept). `tx` must be territory-scoped to `actor.territoryIds`. Writes no
+   * audit row: the caller audits, last, when `created` is true.
+   */
+  async createInTx(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    candidateId: string,
+    requirementId: string,
+  ): Promise<{ placement: Placement; created: boolean }> {
+    // Explicit territory filter as well as RLS (ADR-0007: scoped twice).
+    const findPair = () =>
+      tx.placement.findFirst({
+        where: {
+          candidateId,
+          requirementId,
+          territoryId: { in: actor.territoryIds },
+        },
+      });
+
+    // Before the eligibility checks: a replay must still succeed after the
+    // requirement has closed or been filled.
+    const existing = await findPair();
+    if (existing) return { placement: existing, created: false };
+
+    const candidate = await tx.candidate.findFirst({
+      where: { id: candidateId, territoryId: { in: actor.territoryIds } },
     });
-    return created;
+    if (!candidate) throw new NotFoundException('candidate not found');
+    if (candidate.status !== 'APPROVED')
+      throw new BadRequestException('candidate must be APPROVED');
+    const requirement = await tx.requirement.findFirst({
+      where: {
+        id: requirementId,
+        territoryId: { in: actor.territoryIds },
+        status: 'OPEN',
+      },
+    });
+    if (!requirement) throw new NotFoundException('requirement not found');
+
+    const centre = await tx.centreTerritory.findFirst({
+      where: {
+        territoryId: candidate.territoryId ?? undefined,
+        centre: { members: { some: { userId: actor.userId } } },
+      },
+      select: { centreId: true },
+    });
+    // ON CONFLICT DO NOTHING: a concurrent create for the same pair waits for
+    // the other transaction, then skips. A caught unique violation would
+    // abort this transaction instead.
+    const { count } = await tx.placement.createMany({
+      data: [
+        {
+          candidateId,
+          requirementId,
+          territoryId: candidate.territoryId,
+          centreId: centre?.centreId ?? null,
+          createdById: actor.userId,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    const placement = await findPair();
+    // Skipped, yet not visible to this caller: the pair exists outside their
+    // territories. Say so rather than pretend it was created.
+    if (!placement)
+      throw new ConflictException(
+        'a placement for this candidate and requirement already exists outside your territories',
+      );
+    return { placement, created: count === 1 };
   }
 
   /** Forward-only pipeline; JOINED stamps joinedAt and emits placement.joined. */
