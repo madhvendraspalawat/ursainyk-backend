@@ -111,3 +111,4 @@ export function computeBillingRun(
 }
 
 export * from './period';
+export * from './correction';

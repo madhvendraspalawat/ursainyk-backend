@@ -11,7 +11,12 @@ import type {
   BillingRunResult,
   LedgerQuery,
 } from '@ursainyk/contracts';
-import { withGlobalScope, type Prisma } from '@ursainyk/db';
+import {
+  CURRENT_FACT,
+  lockPeriod,
+  withGlobalScope,
+  type Prisma,
+} from '@ursainyk/db';
 import {
   computeBillingRun,
   currentPeriod,
@@ -97,6 +102,10 @@ export class BillingService {
     return withGlobalScope(
       this.prisma.db,
       async (tx) => {
+        // Exclusive for the whole run (ADR-0015): no fact for this period
+        // can be superseded between reading it and writing its lines, and
+        // runs for one period go one at a time.
+        await lockPeriod(tx, period, 'exclusive');
         const facts = await this.factsForPeriod(tx, period);
         if (facts.length === 0)
           throw new ConflictException('no verification facts for period');
@@ -283,8 +292,10 @@ export class BillingService {
     tx: Prisma.TransactionClient,
     period: string,
   ): Promise<VerificationFact[]> {
+    // Current facts only: a corrected person-month is billed on its latest
+    // outcome, never on a superseded one (ADR-0015).
     const rows = await tx.verification.findMany({
-      where: { period },
+      where: { period, ...CURRENT_FACT },
       include: { placement: { include: { requirement: true } } },
     });
     return rows.map((v) => ({

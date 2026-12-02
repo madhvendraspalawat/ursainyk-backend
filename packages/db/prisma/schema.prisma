@@ -468,7 +468,10 @@ enum VerificationOutcome {
 }
 
 /// Immutable: a block-mutation trigger (migration) rejects UPDATE/DELETE.
-/// Corrections are new facts, never edits. Drives invoices AND payouts.
+/// Corrections are new facts, never edits (ADR-0015): a correcting fact
+/// points at the one it supersedes and carries the next revision. The CURRENT
+/// fact for a placement and period is the one nothing supersedes; readers use
+/// CURRENT_FACT from @ursainyk/db. Drives invoices AND payouts.
 model Verification {
   id            String              @id @default(uuid(7))
   placementId   String
@@ -479,8 +482,15 @@ model Verification {
   submittedById String
   notes         String?
   createdAt     DateTime            @default(now())
+  /// 1 for the original fact; each correcting fact is the previous + 1.
+  revision      Int                 @default(1)
+  /// The fact this one corrects. Unique: a fact is superseded at most once,
+  /// so the chain for a placement and period is linear.
+  supersedesId  String?             @unique
+  supersedes    Verification?       @relation("VerificationSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy  Verification?       @relation("VerificationSupersedes")
 
-  @@unique([placementId, period])
+  @@unique([placementId, period, revision])
   @@index([period, outcome])
 }
 

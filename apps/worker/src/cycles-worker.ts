@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import { Queue, Worker } from 'bullmq';
 import type IORedis from 'ioredis';
-import { withGlobalScope, type Db } from '@ursainyk/db';
+import { CURRENT_FACT, withGlobalScope, type Db } from '@ursainyk/db';
 import {
   currentPeriod,
   nextPeriodStart,
@@ -74,7 +74,7 @@ async function winbackDigest(db: Db, period: string): Promise<void> {
   // Reads Placement through the relation: needs the scope for the same reason.
   const left = await withGlobalScope(db, (tx) =>
     tx.verification.findMany({
-      where: { period, outcome: 'LEFT' },
+      where: { period, outcome: 'LEFT', ...CURRENT_FACT }, // corrected-away LEFTs are not leavers
       include: { placement: { select: { centreId: true } } },
     }),
   );

@@ -5,7 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { VerificationCreate } from '@ursainyk/contracts';
-import { withTerritoryScope, type Verification } from '@ursainyk/db';
+import {
+  CURRENT_FACT,
+  withTerritoryScope,
+  type Verification,
+} from '@ursainyk/db';
 import {
   currentPeriod,
   nextPeriodStart,
@@ -112,7 +116,11 @@ export class VerificationService {
             subjectId: input.placementId,
             actorRole: 'ESM_CENTRE',
             actorId: actor.userId,
-            output: { period: input.period, outcome: input.outcome },
+            output: {
+              period: input.period,
+              outcome: input.outcome,
+              revision: 1,
+            },
             label: input.outcome.toLowerCase(),
             consentBasis: 'consent:v1',
           },
@@ -133,10 +141,15 @@ export class VerificationService {
           where: {
             period,
             outcome: 'LEFT',
+            ...CURRENT_FACT, // a LEFT that was corrected away is not a leaver
             placement: {
               territoryId: { in: actor.territoryIds },
               verifications: {
-                none: { outcome: 'WON_BACK', period: { gt: period } },
+                none: {
+                  outcome: 'WON_BACK',
+                  period: { gt: period },
+                  ...CURRENT_FACT, // nor does a corrected-away WON_BACK count
+                },
               },
             },
           },
@@ -164,7 +177,8 @@ export class VerificationService {
   /**
    * Work-list: placements in the caller's territories that had joined by the
    * end of `period` and are missing its fact. Same rules as `submit`, so
-   * everything listed can actually be verified.
+   * everything listed can actually be verified. Any fact counts, current or
+   * superseded: a corrected month has still been verified.
    */
   async due(actor: AuthUser, period: string) {
     if (period > currentPeriod(this.clock.now()))

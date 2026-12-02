@@ -3,7 +3,13 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { createPrismaClient, withGlobalScope, type Db } from '@ursainyk/db';
+import {
+  createPrismaClient,
+  lockPeriod,
+  withGlobalScope,
+  type Db,
+  type Verification,
+} from '@ursainyk/db';
 import { AppModule } from '../src/app.module';
 import { Clock } from '../src/common/clock';
 import { ZodExceptionFilter } from '../src/zod-exception.filter';
@@ -236,4 +242,65 @@ export async function seedBillablePlacement(
       centreId: placementCentreId,
     };
   });
+}
+
+/** The current (unsuperseded) fact for a placement and period. */
+export async function currentFact(
+  placementId: string,
+  period: string,
+): Promise<Verification> {
+  return db().verification.findFirstOrThrow({
+    where: { placementId, period, supersededBy: { is: null } },
+  });
+}
+
+/**
+ * Supersede the current fact for a placement and period with `outcome`,
+ * written straight to the database. For tests of what READS facts; the
+ * correction API has its own suite.
+ */
+export async function seedSupersedingFact(
+  placementId: string,
+  period: string,
+  outcome: 'ACTIVE' | 'LEFT' | 'WON_BACK',
+): Promise<Verification> {
+  const current = await currentFact(placementId, period);
+  return db().verification.create({
+    data: {
+      placementId,
+      period,
+      outcome,
+      submittedById: current.submittedById,
+      revision: current.revision + 1,
+      supersedesId: current.id,
+    },
+  });
+}
+
+/**
+ * Hold the exclusive period lock (what a billing run holds) from the test
+ * process until `release()` is called. Resolves once the lock is held.
+ */
+export async function holdPeriodLock(
+  period: string,
+): Promise<{ release: () => Promise<void> }> {
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  let held!: () => void;
+  const heldSignal = new Promise<void>((r) => (held = r));
+  const done = db().$transaction(
+    async (tx) => {
+      await lockPeriod(tx, period, 'exclusive');
+      held();
+      await gate;
+    },
+    { timeout: 20_000 },
+  );
+  await heldSignal;
+  return {
+    release: async () => {
+      open();
+      await done;
+    },
+  };
 }

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { withGlobalScope } from '@ursainyk/db';
+import { CURRENT_FACT, ORIGINAL_FACT, withGlobalScope } from '@ursainyk/db';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
 
@@ -38,7 +38,8 @@ export class AnomaliesService {
     return withGlobalScope(this.prisma.db, async (tx) => {
       const recent = await tx.verification.groupBy({
         by: ['placementId'],
-        where: { createdAt: { gte: since } },
+        // Volume = facts as first recorded; corrections are counted apart.
+        where: { createdAt: { gte: since }, ...ORIGINAL_FACT },
         _count: true,
       });
       const placements = await tx.placement.findMany({
@@ -59,9 +60,17 @@ export class AnomaliesService {
       const results: object[] = [];
       for (const [centreId, { recent: recentCount }] of byCentre) {
         const [total, leftEver] = await Promise.all([
-          tx.verification.count({ where: { placement: { centreId } } }),
+          // Totals and attrition on current facts: one per person-month,
+          // with its latest outcome.
           tx.verification.count({
-            where: { placement: { centreId }, outcome: 'LEFT' },
+            where: { placement: { centreId }, ...CURRENT_FACT },
+          }),
+          tx.verification.count({
+            where: {
+              placement: { centreId },
+              outcome: 'LEFT',
+              ...CURRENT_FACT,
+            },
           }),
         ]);
         const baseline = Math.max(1, total - recentCount);
