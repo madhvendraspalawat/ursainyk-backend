@@ -19,6 +19,10 @@ export interface EndpointSpec {
   query?: ZodType;
   response?: ZodType;
   responseDescription?: string;
+  /** HTTP status of the success response. Defaults to 200. */
+  successStatus?: 200 | 201 | 202 | 204;
+  /** Further success statuses carrying the same response body. */
+  alsoSuccess?: { status: 200 | 201 | 202; description: string }[];
 }
 
 const uuidParam = (name: string) => ({ name, schema: z.string().uuid() });
@@ -314,15 +318,26 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/placements',
     tag: 'placements',
-    summary: 'Create placement (APPROVED candidate × OPEN requirement)',
+    summary:
+      'Create placement (APPROVED candidate × OPEN requirement); returns the existing one if the pair already has it',
     permission: 'placement:create',
     body: c.PlacementCreateSchema,
+    responseDescription: 'Placement created',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 200,
+        description:
+          'The candidate and requirement already had a placement; it is returned unchanged',
+      },
+    ],
   },
   {
     method: 'patch',
     path: '/placements/{id}/stage',
     tag: 'placements',
-    summary: 'Advance pipeline (forward-only; JOINED stamps joinedAt)',
+    summary:
+      'Advance pipeline (forward-only). JOINED stamps joinedAt: now, or the optional joinedOn date (not future, at most 31 days before the placement was created)',
     permission: 'placement:update',
     body: c.PlacementStageSchema,
   },
@@ -355,15 +370,20 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/matching/suggestions/{id}/accept',
     tag: 'matching',
-    summary: 'ESM accepts → placement',
+    summary:
+      'ESM accepts → placement (also needs placement:create; repeating an accept returns the same result)',
     permission: 'match_suggestion:update',
+    response: c.SuggestionDecisionResultSchema,
+    successStatus: 201,
   },
   {
     method: 'post',
     path: '/matching/suggestions/{id}/dismiss',
     tag: 'matching',
-    summary: 'ESM dismisses',
+    summary: 'ESM dismisses (400 if already accepted or dismissed)',
     permission: 'match_suggestion:update',
+    response: c.SuggestionDecisionResultSchema,
+    successStatus: 201,
   },
   {
     method: 'get',
@@ -377,7 +397,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/verifications',
     tag: 'verification',
-    summary: 'Submit immutable monthly fact (drives all money)',
+    summary:
+      'Submit immutable monthly fact (drives all money). JOINED placements only; period from the joining month up to the current India-time month',
     permission: 'verification:create',
     body: c.VerificationCreateSchema,
   },
@@ -385,7 +406,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'get',
     path: '/verifications/due',
     tag: 'verification',
-    summary: 'JOINED placements missing this period',
+    summary:
+      'Placements joined by the end of the period and missing its fact; 400 for a future period',
     permission: 'verification:create',
     query: c.VerificationDueQuerySchema,
   },
@@ -396,6 +418,78 @@ export const ENDPOINTS: EndpointSpec[] = [
     summary: 'Retention list: LEFT in period, not since won back',
     permission: 'verification:create',
     query: c.VerificationDueQuerySchema,
+  },
+  {
+    method: 'get',
+    path: '/verifications',
+    tag: 'verification',
+    summary:
+      'List facts (current only unless includeSuperseded) with revision, billed flag and last correctable date',
+    permission: 'verification:read',
+    query: c.VerificationListQuerySchema,
+    response: c.VerificationListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/verifications/{id}/corrections',
+    tag: 'verification',
+    summary:
+      'Correct a fact by superseding it (ADR-0015). The server derives the direction: downward and money-neutral changes apply at once (201); upward changes wait for approval (202). 409 codes: FACT_NOT_CURRENT, PERSON_MONTH_BILLED, CORRECTION_WINDOW_CLOSED, CORRECTION_ALREADY_PENDING, IDEMPOTENCY_KEY_REUSED. 503 PERIOD_BUSY: billing is running, retry',
+    permission: 'verification_correction:create',
+    body: c.VerificationCorrectionCreateSchema,
+    response: c.VerificationCorrectionSchema,
+    responseDescription: 'Applied: the fact is superseded',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 202,
+        description: 'Upward correction recorded, waiting for approval',
+      },
+      {
+        status: 200,
+        description:
+          'Replay of an earlier request with the same idempotencyKey',
+      },
+    ],
+  },
+  {
+    method: 'get',
+    path: '/verification-corrections',
+    tag: 'verification',
+    summary:
+      'List corrections (centre: its territories; Ops, Finance, ESM Manager, Super Admin: all)',
+    permission: 'verification_correction:read',
+    query: c.CorrectionListQuerySchema,
+    response: c.CorrectionListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/approve',
+    tag: 'verification',
+    summary:
+      'Approve a pending upward correction: the fact is superseded. 403 for the requester or a member of the centre that would be paid; 409 CORRECTION_ALREADY_DECIDED',
+    permission: 'verification_correction:approve',
+    body: c.CorrectionApproveSchema,
+    response: c.VerificationCorrectionSchema,
+  },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/reject',
+    tag: 'verification',
+    summary: 'Reject a pending upward correction (note required)',
+    permission: 'verification_correction:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.VerificationCorrectionSchema,
+  },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/dismiss',
+    tag: 'verification',
+    summary:
+      'Close a blocked (BLOCKED_BILLED) request without a credit note; note required. 409 CORRECTION_NOT_BLOCKED',
+    permission: 'credit_note:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.VerificationCorrectionSchema,
   },
   // ── Scoring ───────────────────────────────────────────────────────────────
   {
@@ -426,25 +520,82 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/billing/runs',
     tag: 'billing',
-    summary: 'Run billing for a period (idempotent, append-only ledger)',
+    summary:
+      'Run billing for a period that has ended in India time (idempotent, append-only ledger); 400 for the month in progress or a future month',
     permission: 'invoice:create',
     body: c.BillingRunSchema,
+    response: c.BillingRunResultSchema,
+    responseDescription:
+      'Lines appended by this run. Rerunning a period writes only missing lines.',
+    successStatus: 201,
   },
   {
     method: 'get',
     path: '/billing/invoices',
     tag: 'billing',
-    summary: 'Invoice projections (contractor: own org)',
+    summary:
+      'Invoice projections per contractor and month; totalPaise is net of credit notes (contractor: own org)',
     permission: 'invoice:read',
     query: c.LedgerQuerySchema,
+    response: c.InvoiceListResultSchema,
   },
   {
     method: 'get',
     path: '/payouts',
     tag: 'billing',
-    summary: 'Payout projections (ESM: own centres)',
+    summary:
+      'Payout projections per centre and month; totalPaise is net of clawbacks (ESM: own centres)',
     permission: 'payout:read',
     query: c.LedgerQuerySchema,
+    response: c.PayoutListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes',
+    tag: 'billing',
+    summary:
+      'Issue a credit note for a billed person-month (ADR-0016). Nothing changes until a second person approves it. Not bound by the 60-day correction window. 409 codes: PERSON_MONTH_NOT_BILLED, CREDIT_NOTE_ALREADY_PENDING, IDEMPOTENCY_KEY_REUSED. 503 PERIOD_BUSY: billing is running, retry',
+    permission: 'credit_note:create',
+    body: c.CreditNoteCreateSchema,
+    response: c.CreditNoteSchema,
+    responseDescription: 'Issued, waiting for approval',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 200,
+        description:
+          'Replay of an earlier request with the same idempotencyKey',
+      },
+    ],
+  },
+  {
+    method: 'get',
+    path: '/credit-notes',
+    tag: 'billing',
+    summary: 'List credit notes (head-office roles only)',
+    permission: 'credit_note:read',
+    query: c.CreditNoteListQuerySchema,
+    response: c.CreditNoteListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes/{id}/approve',
+    tag: 'billing',
+    summary:
+      'Approve a credit note: in one step the invoice line is reversed, the centre payout clawed back and the fact superseded with LEFT. 403 for the issuer, a member of the contractor or of the centre concerned, or the filer of the request it answers. 409 codes: CREDIT_NOTE_ALREADY_DECIDED, CREDIT_NOTE_STALE',
+    permission: 'credit_note:approve',
+    body: c.CorrectionApproveSchema,
+    response: c.CreditNoteSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes/{id}/reject',
+    tag: 'billing',
+    summary:
+      'Reject a pending credit note (note required); nothing is reversed',
+    permission: 'credit_note:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.CreditNoteSchema,
   },
   // ── Admin: centres / orgs ─────────────────────────────────────────────────
   {

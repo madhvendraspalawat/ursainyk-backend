@@ -1,7 +1,7 @@
 // @ursainyk/db — PrismaClient factory (Prisma 7 + @prisma/adapter-pg) and generated types.
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
-import { PrismaClient } from './generated/prisma/client';
+import { Prisma, PrismaClient } from './generated/prisma/client';
 
 export * from './generated/prisma/client';
 export * from './generated/prisma/enums';
@@ -24,13 +24,14 @@ export async function withTerritoryScope<T>(
   db: PrismaClient,
   territoryIds: string[],
   fn: (tx: Parameters<Parameters<PrismaClient['$transaction']>[0]>[0]) => Promise<T>,
+  options?: ScopeTransactionOptions,
 ): Promise<T> {
   return db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
       `SET LOCAL app.territory_ids = '${territoryIds.map(sanitizeUuid).join(',')}'`,
     );
     return fn(tx);
-  });
+  }, options);
 }
 
 function sanitizeUuid(id: string): string {
@@ -46,11 +47,110 @@ function sanitizeUuid(id: string): string {
 export async function withGlobalScope<T>(
   db: PrismaClient,
   fn: (tx: Parameters<Parameters<PrismaClient['$transaction']>[0]>[0]) => Promise<T>,
+  options?: ScopeTransactionOptions,
 ): Promise<T> {
   return db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL app.territory_ids = '*'`);
     return fn(tx);
-  });
+  }, options);
+}
+
+/**
+ * Timing only. The isolation level is deliberately not configurable: scoped
+ * transactions may write AuditLog rows, and the audit chain trigger reads the
+ * previous row's hash after taking its lock, which is only correct under
+ * READ COMMITTED (a snapshot isolation level would read a stale hash and fork
+ * the chain). `ON CONFLICT DO NOTHING` inserts rely on READ COMMITTED too.
+ */
+export interface ScopeTransactionOptions {
+  /** Max ms the transaction may run before Prisma aborts it (default 5000). */
+  timeout?: number;
+  /** Max ms to wait for a connection from the pool (default 2000). */
+  maxWait?: number;
+}
+
+// ── Verification facts: which one counts (ADR-0015) ─────────────────────────
+
+/**
+ * The CURRENT fact for a placement and period: the one nothing supersedes.
+ * Every reader that turns facts into money, lists or counts filters on this,
+ * so a corrected person-month is seen once, with its latest outcome.
+ */
+export const CURRENT_FACT = {
+  supersededBy: { is: null },
+} as const satisfies Prisma.VerificationWhereInput;
+
+/** The fact as first recorded, before any correction. */
+export const ORIGINAL_FACT = {
+  supersedesId: null,
+} as const satisfies Prisma.VerificationWhereInput;
+
+// ── Advisory locks for billing and corrections (ADR-0013, ADR-0015) ─────────
+//
+// Transaction-scoped, released at commit or rollback. Both use the
+// two-integer form; the audit chain uses the single-key form, so they can
+// never collide with it. Lock order in every transaction: period lock,
+// person-month lock, row claims, inserts, outbox, audit chain lock last.
+
+const LOCK_NS_PERIOD = 4101;
+const LOCK_NS_PERSON_MONTH = 4102;
+
+function periodKey(period: string): number {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error(`invalid period: ${period}`);
+  return Number(period.replace('-', ''));
+}
+
+/**
+ * Period lock, waiting as long as it takes. A billing run holds it
+ * EXCLUSIVE from before it reads facts; corrections hold it SHARED. So a run
+ * never bills a fact that is being superseded, and a correction never passes
+ * its "not billed yet" check while the line is being written.
+ */
+export async function lockPeriod(
+  tx: Prisma.TransactionClient,
+  period: string,
+  mode: 'exclusive' | 'shared',
+): Promise<void> {
+  const key = periodKey(period);
+  // $executeRaw: the functions return void, which $queryRaw cannot decode.
+  if (mode === 'exclusive')
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_PERIOD}::int, ${key}::int)`;
+  else await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${LOCK_NS_PERIOD}::int, ${key}::int)`;
+}
+
+/**
+ * Shared period lock with a bounded wait, for request paths that must not
+ * hang behind a billing run. Polls the non-blocking form: a miss returns
+ * false without raising, so the transaction stays usable.
+ */
+export async function tryLockPeriodShared(
+  tx: Prisma.TransactionClient,
+  period: string,
+  waitMs: number,
+): Promise<boolean> {
+  const key = periodKey(period);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const [row] = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT pg_try_advisory_xact_lock_shared(${LOCK_NS_PERIOD}::int, ${key}::int) AS ok`;
+    if (row.ok) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/**
+ * Exclusive lock on one placement's month. Serialises every correction,
+ * approval and rejection for that person-month, so each reads settled state.
+ * Take it right after the period lock.
+ */
+export async function lockPersonMonth(
+  tx: Prisma.TransactionClient,
+  placementId: string,
+  period: string,
+): Promise<void> {
+  const key = `${placementId}:${period}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_PERSON_MONTH}::int, hashtext(${key}))`;
 }
 
 // ── Readiness probe ─────────────────────────────────────────────────────────
