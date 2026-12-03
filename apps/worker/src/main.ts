@@ -11,6 +11,9 @@ import { scheduleCycles, startCyclesWorker } from './cycles-worker';
 import { startNotificationsWorker } from './notifications-worker';
 import { createRedis as newRedis } from './redis';
 
+/** Below the orchestrator's kill timeout, so the worker exits on its own terms. */
+const SHUTDOWN_DEADLINE_MS = 25_000;
+
 async function main() {
   // Validate before anything connects (ADR-0017): in production a missing
   // setting stops the worker here rather than falling back to localhost.
@@ -30,21 +33,41 @@ async function main() {
   relay.start();
   console.log('ursainyk-worker: outbox relay + notifications + parser workers running');
 
-  const shutdown = async () => {
-    await relay.stop();
-    await notifications.close();
-    await parserWorker.close();
-    await cyclesWorker.close();
-    await cyclesQueue.close();
-    await notificationsQueue.close();
-    await parserQueue.close();
-    queueConnection.disconnect();
-    workerConnection.disconnect();
-    await db.$disconnect();
-    process.exit(0);
+  // SIGTERM from the orchestrator: finish what is in flight, then exit.
+  // Once only (a second signal must not start a second teardown), with a
+  // deadline shorter than the orchestrator's kill timeout, and a non-zero
+  // exit if teardown itself fails or runs out of time.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`ursainyk-worker: ${signal} received, shutting down`);
+    const deadline = setTimeout(() => {
+      console.error('ursainyk-worker: shutdown deadline exceeded, exiting');
+      process.exit(1);
+    }, SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+    (async () => {
+      await relay.stop();
+      await notifications.close();
+      await parserWorker.close();
+      await cyclesWorker.close();
+      await cyclesQueue.close();
+      await notificationsQueue.close();
+      await parserQueue.close();
+      queueConnection.disconnect();
+      workerConnection.disconnect();
+      await db.$disconnect();
+    })().then(
+      () => process.exit(0),
+      (e: unknown) => {
+        console.error(`ursainyk-worker: shutdown failed: ${String(e).slice(0, 200)}`);
+        process.exit(1);
+      },
+    );
   };
-  process.on('SIGINT', () => void shutdown());
-  process.on('SIGTERM', () => void shutdown());
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 main().catch((e: unknown) => {

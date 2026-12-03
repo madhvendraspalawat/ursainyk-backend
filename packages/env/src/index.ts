@@ -69,6 +69,11 @@ export interface ApiEnv {
   trustProxyHops: number;
   /** Ceiling on sign-in codes sent per hour across all phone numbers. */
   otpHourlyCeiling: number;
+  /**
+   * Phone prefixes a sign-in code may be sent to. Empty means any. Strict
+   * default: India only, so the SMS bill cannot be run up on foreign numbers.
+   */
+  otpAllowedPrefixes: string[];
 }
 
 export interface WorkerEnv {
@@ -256,6 +261,22 @@ function corsOrigins(c: Check): string[] {
   return origins;
 }
 
+function otpPrefixes(c: Check): string[] {
+  const raw = c.get('OTP_ALLOWED_PREFIXES');
+  if (raw === undefined) return c.strict ? ['+91'] : [];
+  const prefixes = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p !== '');
+  if (prefixes.some((p) => !/^\+[1-9]\d{0,3}$/.test(p)))
+    c.problems.push(
+      'OTP_ALLOWED_PREFIXES must be a comma-separated list of country codes such as +91',
+    );
+  if (c.strict && prefixes.length === 0)
+    c.problems.push('OTP_ALLOWED_PREFIXES must not be empty');
+  return prefixes;
+}
+
 export function loadApiEnv(env: RawEnv): ApiEnv {
   const c = new Check(env, isStrict(env));
 
@@ -290,6 +311,7 @@ export function loadApiEnv(env: RawEnv): ApiEnv {
     corsAllowedOrigins: corsOrigins(c),
     trustProxyHops: c.int('TRUST_PROXY_HOPS', c.strict ? 1 : 0, 0, 5),
     otpHourlyCeiling: c.int('OTP_HOURLY_CEILING', 500, 1, 1_000_000),
+    otpAllowedPrefixes: otpPrefixes(c),
   };
   if (c.strict && c.get('ADMIN_MFA_ENFORCE') === '0')
     c.problems.push('ADMIN_MFA_ENFORCE cannot be turned off');

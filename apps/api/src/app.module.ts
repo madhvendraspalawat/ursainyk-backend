@@ -1,9 +1,8 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
 import { APP_ENV, EnvModule, type ApiEnv } from './env/env.module';
+import { HealthController } from './health/health.controller';
 import { PrismaModule } from './prisma/prisma.module';
 import { IdentityModule } from './modules/identity/identity.module';
 import { CandidatesModule } from './modules/candidates/candidates.module';
@@ -59,9 +58,8 @@ import { ClockModule } from './common/clock';
     ConfigModule,
     AdminModule,
   ],
-  controllers: [AppController],
+  controllers: [HealthController],
   providers: [
-    AppService,
     // Global guards run in module-init order (imports first), so the effective
     // chain is authenticate -> authorize -> throttle; throttling covers @Public
     // routes too, which is what the OTP/login limits are for.

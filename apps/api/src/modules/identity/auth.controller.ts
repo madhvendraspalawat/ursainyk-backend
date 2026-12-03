@@ -1,4 +1,5 @@
-import { Body, Controller, HttpCode, Post, Get } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import {
   OtpRequestSchema,
@@ -9,7 +10,7 @@ import {
   RefreshSchema,
   TotpActivateSchema,
 } from '@ursainyk/contracts';
-import { AuthService } from './auth.service';
+import { AuthService, OtpLimitException } from './auth.service';
 import { Public } from './public.decorator';
 import { CurrentUser, type AuthUser } from './auth-user';
 
@@ -35,9 +36,19 @@ export class AuthController {
   @Throttle({ default: { ttl: 60_000, limit: 3 } })
   @Post('otp/request')
   @HttpCode(202)
-  async otpRequest(@Body() body: unknown) {
+  async otpRequest(
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const { phone } = OtpRequestSchema.parse(body);
-    await this.auth.otpRequest(phone);
+    try {
+      await this.auth.otpRequest(phone);
+    } catch (e) {
+      // Per-phone limit reached: tell the client when it may try again.
+      if (e instanceof OtpLimitException)
+        res.setHeader('Retry-After', String(e.retryAfterSeconds));
+      throw e;
+    }
     return { status: 'sent' }; // same response whether or not the phone exists
   }
 

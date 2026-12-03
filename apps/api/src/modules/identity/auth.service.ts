@@ -1,5 +1,14 @@
 import { createHash, randomInt } from 'node:crypto';
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { authenticator } from 'otplib';
 import * as argon2 from 'argon2';
 import type { TokenPair } from '@ursainyk/contracts';
@@ -24,6 +33,28 @@ const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_LOCK_MS = 15 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+/** Sign-in codes one phone number may be sent (owner decision, 2026-12-03). */
+const OTP_PER_HOUR = 5;
+const OTP_PER_DAY = 10;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** 429 for a phone that has had its share of sign-in codes; carries when to retry. */
+export class OtpLimitException extends HttpException {
+  constructor(readonly retryAfterSeconds: number) {
+    super(
+      {
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        error: 'Too Many Requests',
+        code: 'OTP_LIMIT',
+        message:
+          'too many sign-in codes requested for this number; try again later',
+        retryAfterSeconds,
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+}
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -36,6 +67,8 @@ export interface LoginResult extends TokenPair {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger('AuthService');
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly tokens: TokenService,
@@ -112,10 +145,42 @@ export class AuthService {
   // ── Candidate: phone OTP (ADR-0004) ───────────────────────────────────────
 
   async otpRequest(phone: string): Promise<void> {
-    let user = await this.prisma.db.user.findUnique({
+    // Sending a code costs money and reaches a real phone. Only to the
+    // countries we operate in (production: India), so the bill cannot be
+    // run up on foreign numbers. Checked before anything is created.
+    const prefixes = this.env.otpAllowedPrefixes;
+    if (prefixes.length > 0 && !prefixes.some((p) => phone.startsWith(p)))
+      throw new BadRequestException(
+        'sign-in codes cannot be sent to this country',
+      );
+    const existing = await this.prisma.db.user.findUnique({
       where: { phone },
       include: { credential: true },
     });
+    // Do not reveal whether the phone maps to a usable account — same
+    // response either way. That includes the send limits: a phone that will
+    // never be sent a code is counted and limited exactly like one that will.
+    const eligible =
+      !existing ||
+      (existing.kind === 'CANDIDATE' && existing.status === 'ACTIVE');
+    if (existing && eligible) {
+      const cred = existing.credential;
+      if (cred?.otpLockedTil && cred.otpLockedTil > new Date()) return;
+      // Resend cooldown: lastSentAt is derivable from the stored expiry.
+      // A request swallowed here sends nothing, so it is not counted.
+      if (
+        cred?.otpExpiresAt &&
+        cred.otpExpiresAt.getTime() - OTP_TTL_MS + OTP_RESEND_COOLDOWN_MS >
+          Date.now()
+      )
+        return;
+    }
+    // Before anything is created: a refused request must not leave an
+    // account behind for a number that was never sent a code.
+    await this.countOtpSend(phone);
+    if (!eligible) return;
+
+    let user = existing;
     if (!user) {
       // Self-registration (OTP-first UX, ADR-0004): unknown phone becomes a
       // minimal candidate account; profile is completed by the candidates
@@ -138,17 +203,6 @@ export class AuthService {
         entityId: user.id,
       });
     }
-    // Do not reveal whether the phone maps to a usable account — same response either way.
-    if (user.kind !== 'CANDIDATE' || user.status !== 'ACTIVE') return;
-    const cred = user.credential;
-    if (cred?.otpLockedTil && cred.otpLockedTil > new Date()) return;
-    // Resend cooldown: lastSentAt is derivable from the stored expiry.
-    if (
-      cred?.otpExpiresAt &&
-      cred.otpExpiresAt.getTime() - OTP_TTL_MS + OTP_RESEND_COOLDOWN_MS >
-        Date.now()
-    )
-      return;
 
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
     await this.prisma.db.credential.upsert({
@@ -173,6 +227,62 @@ export class AuthService {
       entityId: user.id,
     });
     await this.otpSender.send(phone, code);
+  }
+
+  /**
+   * Count one sign-in code against the limits, or refuse.
+   *
+   *  per phone  OTP_PER_HOUR an hour, OTP_PER_DAY a day: caps what one
+   *             number can be sent, whoever asks.
+   *  in total   env.otpHourlyCeiling an hour across all numbers: caps the
+   *             bill when someone cycles through numbers.
+   *
+   * Counted in the database, at the moment a code is about to be sent, so
+   * the limits are exact across servers and survive a deploy. The advisory
+   * lock makes count-then-insert atomic for one phone.
+   */
+  private async countOtpSend(phone: string): Promise<void> {
+    const now = Date.now();
+    const hourAgo = new Date(now - HOUR_MS);
+    const dayAgo = new Date(now - DAY_MS);
+    const refusal = await this.prisma.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'otp:' + phone}))`;
+      const recent = await tx.otpSend.findMany({
+        where: { phone, sentAt: { gt: dayAgo } },
+        orderBy: { sentAt: 'asc' },
+        select: { sentAt: true },
+      });
+      const inHour = recent.filter((r) => r.sentAt > hourAgo);
+      // Retry when the oldest send in the full window ages out of it.
+      if (recent.length >= OTP_PER_DAY)
+        return { status: 429, wait: recent[0].sentAt.getTime() + DAY_MS - now };
+      if (inHour.length >= OTP_PER_HOUR)
+        return {
+          status: 429,
+          wait: inHour[0].sentAt.getTime() + HOUR_MS - now,
+        };
+      const total = await tx.otpSend.count({
+        where: { sentAt: { gt: hourAgo } },
+      });
+      if (total >= this.env.otpHourlyCeiling) return { status: 503, wait: 0 };
+      await tx.otpSend.create({ data: { phone } });
+      return null;
+    });
+    // Housekeeping, outside the lock: this is a counter, not a record.
+    await this.prisma.db.otpSend.deleteMany({
+      where: { sentAt: { lt: new Date(now - 2 * DAY_MS) } },
+    });
+    if (!refusal) return;
+    if (refusal.status === 503) {
+      // No phone number in the log line (CONTRIBUTING: no PII in logs).
+      this.logger.error(
+        `sign-in code ceiling reached (${this.env.otpHourlyCeiling}/hour across all numbers): refusing to send`,
+      );
+      throw new ServiceUnavailableException(
+        'sign-in codes are temporarily unavailable; try again later',
+      );
+    }
+    throw new OtpLimitException(Math.max(1, Math.ceil(refusal.wait / 1000)));
   }
 
   async otpVerify(phone: string, code: string): Promise<TokenPair> {

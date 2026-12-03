@@ -81,6 +81,19 @@ model Credential {
   updatedAt      DateTime  @updatedAt
 }
 
+/// One row per sign-in code actually sent (or counted as sent): the basis
+/// for per-phone and total SMS limits (ADR-0017). Counting in the database
+/// makes the limits exact across servers and deploys. Rows are pruned after
+/// two days; this is not an audit record.
+model OtpSend {
+  id     BigInt   @id @default(autoincrement())
+  phone  String
+  sentAt DateTime @default(now())
+
+  @@index([phone, sentAt])
+  @@index([sentAt])
+}
+
 /// Single-use invite / password-reset links (production posture: temp
 /// passwords never travel in HTTP responses when email can deliver).
 model PasswordSetToken {
