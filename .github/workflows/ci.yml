@@ -95,7 +95,7 @@ jobs:
       - name: Migrate and bootstrap from the migrate image
         run: |
           docker run --rm --network host -e DATABASE_URL ursainyk-migrate:ci
-          docker run --rm --network host -e DATABASE_URL ursainyk-migrate:ci pnpm bootstrap:reference
+          docker run --rm --network host -e DATABASE_URL ursainyk-migrate:ci node dist/cli.js reference
       - name: Starts with configuration, answers health, stops on SIGTERM
         run: |
           docker run -d --name api --network host \

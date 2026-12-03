@@ -59,11 +59,13 @@ CMD ["node", "dist/main.js"]
 
 # ── migrate: one-off tasks, run as the database OWNER ───────────────────────
 # Built from the full workspace because the Prisma CLI is a dev dependency.
-#   docker run --rm -e DATABASE_URL=… <image>                      # migrate deploy
-#   docker run --rm -e DATABASE_URL=… <image> pnpm bootstrap:reference
+# Tools are called directly, not through pnpm: with NODE_ENV=production pnpm
+# would first try to prune the dev dependencies this image exists to carry.
+#   docker run --rm -e DATABASE_URL=… <image>                           # migrate deploy
+#   docker run --rm -e DATABASE_URL=… <image> node dist/cli.js reference
 #   docker run --rm -e DATABASE_URL=… -e PORTAL_BASE_URL=… <image> \
-#     pnpm bootstrap:admin --email … --name "…"
+#     node dist/cli.js admin --email … --name "…"
 FROM build AS migrate
 ENV NODE_ENV=production
-WORKDIR /repo
-CMD ["pnpm", "--filter", "@ursainyk/db", "exec", "prisma", "migrate", "deploy"]
+WORKDIR /repo/packages/db
+CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]

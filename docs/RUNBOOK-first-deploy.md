@@ -28,10 +28,12 @@ With the `migrate` image, the commands in the steps below are run as, for exampl
 
 ```sh
 docker run --rm -e DATABASE_URL=… <migrate-image>                      # step 1
-docker run --rm -e DATABASE_URL=… <migrate-image> pnpm bootstrap:reference
+docker run --rm -e DATABASE_URL=… <migrate-image> node dist/cli.js reference
 docker run --rm -e DATABASE_URL=… -e PORTAL_BASE_URL=… <migrate-image> \
-  pnpm bootstrap:admin --email … --name "…"
+  node dist/cli.js admin --email … --name "…"
 ```
+
+Inside the image the tools are called directly (`node dist/cli.js …`), not through `pnpm`: with `NODE_ENV=production` pnpm would first try to remove the dev dependencies the image carries. The `pnpm bootstrap:…` forms below are for a checkout.
 
 ## Order
 
