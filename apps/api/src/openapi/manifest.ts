@@ -384,6 +384,68 @@ export const ENDPOINTS: EndpointSpec[] = [
     permission: 'verification:create',
     query: c.VerificationDueQuerySchema,
   },
+  {
+    method: 'get',
+    path: '/verifications',
+    tag: 'verification',
+    summary:
+      'List facts (current only unless includeSuperseded) with revision, billed flag and last correctable date',
+    permission: 'verification:read',
+    query: c.VerificationListQuerySchema,
+    response: c.VerificationListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/verifications/{id}/corrections',
+    tag: 'verification',
+    summary:
+      'Correct a fact by superseding it (ADR-0015). The server derives the direction: downward and money-neutral changes apply at once (201); upward changes wait for approval (202). 409 codes: FACT_NOT_CURRENT, PERSON_MONTH_BILLED, CORRECTION_WINDOW_CLOSED, CORRECTION_ALREADY_PENDING, IDEMPOTENCY_KEY_REUSED. 503 PERIOD_BUSY: billing is running, retry',
+    permission: 'verification_correction:create',
+    body: c.VerificationCorrectionCreateSchema,
+    response: c.VerificationCorrectionSchema,
+    responseDescription: 'Applied: the fact is superseded',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 202,
+        description: 'Upward correction recorded, waiting for approval',
+      },
+      {
+        status: 200,
+        description:
+          'Replay of an earlier request with the same idempotencyKey',
+      },
+    ],
+  },
+  {
+    method: 'get',
+    path: '/verification-corrections',
+    tag: 'verification',
+    summary:
+      'List corrections (centre: its territories; Ops, Finance, ESM Manager, Super Admin: all)',
+    permission: 'verification_correction:read',
+    query: c.CorrectionListQuerySchema,
+    response: c.CorrectionListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/approve',
+    tag: 'verification',
+    summary:
+      'Approve a pending upward correction: the fact is superseded. 403 for the requester or a member of the centre that would be paid; 409 CORRECTION_ALREADY_DECIDED',
+    permission: 'verification_correction:approve',
+    body: c.CorrectionApproveSchema,
+    response: c.VerificationCorrectionSchema,
+  },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/reject',
+    tag: 'verification',
+    summary: 'Reject a pending upward correction (note required)',
+    permission: 'verification_correction:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.VerificationCorrectionSchema,
+  },
   // ── Scoring ───────────────────────────────────────────────────────────────
   {
     method: 'get',

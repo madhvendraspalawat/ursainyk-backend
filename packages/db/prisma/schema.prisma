@@ -452,6 +452,7 @@ model Placement {
   updatedAt     DateTime       @updatedAt
 
   verifications Verification[]
+  corrections   VerificationCorrection[]
 
   @@unique([candidateId, requirementId])
   @@index([territoryId, stage])
@@ -473,25 +474,93 @@ enum VerificationOutcome {
 /// fact for a placement and period is the one nothing supersedes; readers use
 /// CURRENT_FACT from @ursainyk/db. Drives invoices AND payouts.
 model Verification {
-  id            String              @id @default(uuid(7))
+  id            String                   @id @default(uuid(7))
   placementId   String
-  placement     Placement           @relation(fields: [placementId], references: [id])
+  placement     Placement                @relation(fields: [placementId], references: [id])
   /// 'YYYY-MM'
   period        String
   outcome       VerificationOutcome
   submittedById String
   notes         String?
-  createdAt     DateTime            @default(now())
+  createdAt     DateTime                 @default(now())
   /// 1 for the original fact; each correcting fact is the previous + 1.
-  revision      Int                 @default(1)
+  revision      Int                      @default(1)
   /// The fact this one corrects. Unique: a fact is superseded at most once,
   /// so the chain for a placement and period is linear.
-  supersedesId  String?             @unique
-  supersedes    Verification?       @relation("VerificationSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
-  supersededBy  Verification?       @relation("VerificationSupersedes")
+  supersedesId  String?                  @unique
+  supersedes    Verification?            @relation("VerificationSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy  Verification?            @relation("VerificationSupersedes")
+  /// The correction that produced this fact. Set exactly when supersedesId is
+  /// (CHECK in the migration); the insert guard requires it to be applied or
+  /// approved and to match this fact.
+  correctionId  String?                  @unique
+  correction    VerificationCorrection?  @relation("CorrectionFact", fields: [correctionId], references: [id], onDelete: Restrict)
+  /// Correction attempts aimed at this fact.
+  corrections   VerificationCorrection[] @relation("CorrectionTarget")
 
   @@unique([placementId, period, revision])
   @@index([period, outcome])
+}
+
+// ── Corrections of verification facts (ADR-0015) ────────────────────────────
+
+/// Which way a correction moves money: DOWN = billable to LEFT, UP = LEFT to
+/// billable, NEUTRAL = ACTIVE to WON_BACK or back.
+enum CorrectionDirection {
+  DOWN
+  UP
+  NEUTRAL
+}
+
+enum CorrectionStatus {
+  APPLIED // DOWN or NEUTRAL, took effect at once
+  PENDING // UP, waiting for an approver
+  APPROVED // UP, approved: the superseding fact exists
+  REJECTED // UP, refused by an approver
+  BLOCKED_BILLED // DOWN on a billed person-month: needs a credit note (backlog)
+}
+
+/// One row per correction attempt. Never deleted; a guard (migration) allows
+/// only PENDING → APPROVED/REJECTED with the decision fields, plus erasing the
+/// free text. A superseding Verification must point at an APPLIED or APPROVED
+/// row that matches it. No contractor id here on purpose: it is masked
+/// identity (ADR-0007); derive it through the placement for admin views.
+model VerificationCorrection {
+  id                   String              @id @default(uuid(7))
+  placementId          String
+  placement            Placement           @relation(fields: [placementId], references: [id])
+  /// 'YYYY-MM'
+  period               String
+  targetVerificationId String
+  target               Verification        @relation("CorrectionTarget", fields: [targetVerificationId], references: [id])
+  fromOutcome          VerificationOutcome
+  toOutcome            VerificationOutcome
+  direction            CorrectionDirection
+  status               CorrectionStatus
+  /// Fixed vocabulary (contracts). The only reason text allowed in audit rows.
+  reasonCode           String
+  /// Free text; may hold personal data, so it is erasable and never copied
+  /// into audit rows or outbox payloads.
+  reason               String?
+  /// The centre that would be paid: placement.centreId when filed.
+  centreId             String?
+  requestedById        String
+  idempotencyKey       String
+  /// 'pending:{placementId}:{period}' while PENDING, 'blocked:…' while
+  /// BLOCKED_BILLED, else null: one open request and one backlog item per
+  /// person-month.
+  openKey              String?             @unique
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionNote         String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  appliedFact          Verification?       @relation("CorrectionFact")
+
+  @@unique([requestedById, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([centreId, createdAt])
+  @@index([placementId, period])
 }
 
 // ── Ledger (ADR-0005: integer paise, append-only, idempotent) ───────────────

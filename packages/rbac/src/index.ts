@@ -25,6 +25,7 @@ export const RESOURCES = [
   'requirement',
   'placement',
   'verification',
+  'verification_correction', // ADR-0015: centre files, head office approves upward changes
   'invoice',
   'payout',
   'territory',
@@ -72,6 +73,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     requirement: { actions: ['read'], scope: 'territory' }, // employer identity masked
     placement: { actions: CRU, scope: 'territory' }, // pipeline: met → … → joined
     verification: { actions: ['create', 'read'], scope: 'territory' },
+    verification_correction: { actions: ['create', 'read'], scope: 'territory' }, // files corrections for its own facts
     match_suggestion: { actions: ['read', 'update'], scope: 'territory' }, // accept/dismiss
     payout: { actions: ['read'], scope: 'own' }, // earnings tracker
   },
@@ -94,6 +96,8 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     candidate_score: { actions: ['read', 'configure'], scope: 'all' }, // presets
     requirement: { actions: ['read'], scope: 'all' }, // matching oversight
     placement: { actions: ['read'], scope: 'all' },
+    verification: { actions: ['read'], scope: 'all' }, // must see the fact it approves a correction of
+    verification_correction: { actions: ['read', 'approve'], scope: 'all' },
     esm_centre: { actions: ['read'], scope: 'all' }, // entity management (task 34)
     match_suggestion: { actions: [...CRU], scope: 'all' }, // manual-assisted matching
     analytics: { actions: ['read'], scope: 'all' },
@@ -102,6 +106,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
   FINANCE: {
     placement: { actions: ['read'], scope: 'all' },
     verification: { actions: ['read'], scope: 'all' },
+    verification_correction: { actions: ['read', 'approve'], scope: 'all' },
     invoice: { actions: CRU, scope: 'all' },
     payout: { actions: CRU, scope: 'all' },
     analytics: { actions: ['read'], scope: 'all' },
@@ -113,6 +118,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     territory: { actions: ['update'], scope: 'all' }, // assign centre territories
     placement: { actions: ['read'], scope: 'all' }, // performance monitoring
     verification: { actions: ['read'], scope: 'all' },
+    verification_correction: { actions: ['read', 'approve'], scope: 'all' },
     analytics: { actions: ['read'], scope: 'all' },
     audit_log: { actions: ['read'], scope: 'all' }, // ADMIN tier only (ADR-0012)
   },
@@ -129,6 +135,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     requirement: { actions: ['read'], scope: 'all' },
     placement: { actions: ['read'], scope: 'all' },
     verification: { actions: ['read'], scope: 'all' },
+    verification_correction: { actions: ['read'], scope: 'all' }, // oversight only: approving is an operational role's job
     invoice: { actions: ['configure'], scope: 'all' },
     payout: { actions: ['configure'], scope: 'all' },
     territory: { actions: CRU, scope: 'all' },
