@@ -39,3 +39,12 @@ export const PasswordChangeSchema = z.object({
   newPassword: z.string().min(10).max(128),
 });
 export type PasswordChange = z.infer<typeof PasswordChangeSchema>;
+
+/** Result of a Super Admin resetting a user's two-factor (ADR-0018). */
+export const TotpResetResultSchema = z.object({
+  /** True when a set-password link was emailed; setting it yields the enrolment token. */
+  invited: z.boolean(),
+  /** Development only (no email configured): the enrolment token, returned directly. */
+  mfaEnrollmentToken: z.string().optional(),
+});
+

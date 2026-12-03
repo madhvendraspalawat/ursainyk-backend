@@ -423,7 +423,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Start TOTP enrollment → otpauth URI",
+        "summary": "Start TOTP (re-)enrollment from a session → otpauth URI. Already enrolled: the current code is required (409 MFA_ALREADY_ENROLLED without it)",
         "operationId": "post_auth_totp_enroll",
         "security": [
           {
@@ -433,7 +433,28 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "secret": {
+                      "type": "string"
+                    },
+                    "otpauthUri": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "secret",
+                    "otpauthUri"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           },
           "400": {
             "description": "Validation failed (zod issues in body)"
@@ -444,6 +465,24 @@
           "403": {
             "description": "Role lacks the required permission"
           }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "pattern": "^\\d{6}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
         }
       }
     },
@@ -452,7 +491,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Prove TOTP possession — enforced at next login",
+        "summary": "Prove TOTP possession — ends all sessions; enforced at next login",
         "operationId": "post_auth_totp_activate",
         "security": [
           {
@@ -497,18 +536,162 @@
         }
       }
     },
-    "/auth/password/set": {
+    "/auth/totp/enrollment/start": {
       "post": {
         "tags": [
           "auth"
         ],
-        "summary": "Redeem single-use set-password link (invite/reset)",
-        "operationId": "post_auth_password_set",
+        "summary": "Start TOTP enrollment without a session, with the token from password/set → otpauth URI",
+        "operationId": "post_auth_totp_enrollment_start",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "secret": {
+                      "type": "string"
+                    },
+                    "otpauthUri": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "secret",
+                    "otpauthUri"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (zod issues in body)"
+          },
+          "401": {
+            "description": "Missing/invalid token, or TOTP required"
+          },
+          "403": {
+            "description": "Role lacks the required permission"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "enrollmentToken": {
+                    "type": "string",
+                    "minLength": 32,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "enrollmentToken"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/totp/enrollment/complete": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish TOTP enrollment without a session: uses the token up; then log in with a code",
+        "operationId": "post_auth_totp_enrollment_complete",
         "security": [],
         "parameters": [],
         "responses": {
           "200": {
             "description": "Success"
+          },
+          "400": {
+            "description": "Validation failed (zod issues in body)"
+          },
+          "401": {
+            "description": "Missing/invalid token, or TOTP required"
+          },
+          "403": {
+            "description": "Role lacks the required permission"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "enrollmentToken": {
+                    "type": "string",
+                    "minLength": 32,
+                    "maxLength": 200
+                  },
+                  "code": {
+                    "type": "string",
+                    "pattern": "^\\d{6}$"
+                  }
+                },
+                "required": [
+                  "enrollmentToken",
+                  "code"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password/set": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Redeem single-use set-password link (invite/reset). Returns a TOTP enrollment token for a head-office user with no authenticator",
+        "operationId": "post_auth_password_set",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "mfaEnrollmentToken": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mfaEnrollmentToken"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
           },
           "400": {
             "description": "Validation failed (zod issues in body)"
@@ -642,7 +825,7 @@
         "tags": [
           "identity"
         ],
-        "summary": "Grant role",
+        "summary": "Grant role (granting a head-office role ends all sessions of that user)",
         "operationId": "post_identity_users_id_roles",
         "security": [
           {
@@ -853,6 +1036,65 @@
           }
         },
         "x-required-permission": "user_account:update"
+      }
+    },
+    "/identity/users/{id}/totp/reset": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Lost device: clear the two-factor of a user, end their sessions, email a set-password link. Super Admin only; never your own",
+        "operationId": "post_identity_users_id_totp_reset",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "invited": {
+                      "type": "boolean"
+                    },
+                    "mfaEnrollmentToken": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "invited"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed (zod issues in body)"
+          },
+          "401": {
+            "description": "Missing/invalid token, or TOTP required"
+          },
+          "403": {
+            "description": "Role lacks the required permission"
+          }
+        },
+        "x-required-permission": "user_account:configure"
       }
     },
     "/candidates/me": {

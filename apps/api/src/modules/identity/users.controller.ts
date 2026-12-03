@@ -75,4 +75,12 @@ export class UsersController {
   resetPassword(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
     return this.users.resetPassword(actor, UserIdSchema.parse(id));
   }
+
+  /** Lost device. Super Admin only (user_account:configure); never your own. */
+  @Post(':id/totp/reset')
+  @HttpCode(200)
+  @Require('user_account:configure')
+  totpReset(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
+    return this.users.totpReset(actor, UserIdSchema.parse(id));
+  }
 }

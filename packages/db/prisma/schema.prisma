@@ -64,21 +64,48 @@ model User {
 
 /// Secrets split from User so profile reads never touch hashes (ADR-0004).
 model Credential {
-  userId         String    @id
-  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId             String    @id
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// argon2id. Null for OTP-only candidates.
-  passwordHash   String?
-  /// Encrypted at rest (app-level). Mandatory for admin roles before first admin action.
-  totpSecret     String?
+  passwordHash       String?
+  /// Authenticator secret. Stored as-is: NOT encrypted at the application
+  /// level (ADR-0018 records this; encrypting it needs key management).
+  /// Mandatory for head-office roles before their first session in production.
+  totpSecret         String?
   /// Set when the user proves possession of the TOTP secret. Enrollment is
   /// pending (secret stored, unverified) until then — login ignores unverified secrets.
-  totpVerifiedAt DateTime?
+  totpVerifiedAt     DateTime?
   /// OTP login state (MSG91 flow). Code stored hashed, short-lived.
-  otpHash        String?
-  otpExpiresAt   DateTime?
-  otpAttempts    Int       @default(0)
-  otpLockedTil   DateTime?
-  updatedAt      DateTime  @updatedAt
+  otpHash            String?
+  otpExpiresAt       DateTime?
+  otpAttempts        Int       @default(0)
+  otpLockedTil       DateTime?
+  /// Wrong passwords in the current window (ADR-0018). The ceiling is high
+  /// on purpose: anyone can type a wrong password for a known email, so a
+  /// low one would let them lock the owner out.
+  loginFailures      Int       @default(0)
+  loginFailuresSince DateTime?
+  loginLockedTil     DateTime?
+  /// Wrong authenticator codes AFTER a correct password. Low ceiling: only
+  /// someone who already has the password can get here.
+  totpFailures       Int       @default(0)
+  totpLockedTil      DateTime?
+  updatedAt          DateTime  @updatedAt
+}
+
+/// Lets a head-office user enrol an authenticator without a session
+/// (ADR-0018). Issued when they set their password through the emailed link,
+/// so it proves control of the mailbox; a Super Admin reset leads to a fresh
+/// one the same way. Stored hashed, short-lived, used up by activation.
+model TotpEnrollToken {
+  id        String    @id @default(uuid(7))
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 /// One row per sign-in code actually sent (or counted as sent): the basis
