@@ -261,3 +261,29 @@ test('s3 client options: task role in production, MinIO in development', () => {
   assert.equal(dev.forcePathStyle, true);
   assert.equal(dev.credentials?.accessKeyId, 'minio');
 });
+
+test('sentry: off unless SENTRY_DSN is set, in every environment; a DSN must be https', () => {
+  assert.equal(loadApiEnv(API_PROD).sentry, null);
+  assert.equal(loadWorkerEnv(WORKER_PROD).sentry, null);
+  assert.equal(loadApiEnv({ NODE_ENV: 'development' }).sentry, null);
+
+  const dsn = 'https://key@o1.ingest.sentry.io/1';
+  assert.deepEqual(loadApiEnv({ ...API_PROD, SENTRY_DSN: dsn }).sentry, {
+    dsn,
+    environment: 'production',
+    release: null,
+  });
+  assert.deepEqual(
+    loadWorkerEnv({
+      ...WORKER_PROD,
+      SENTRY_DSN: dsn,
+      SENTRY_ENVIRONMENT: 'staging',
+      SENTRY_RELEASE: 'abc123',
+    }).sentry,
+    { dsn, environment: 'staging', release: 'abc123' },
+  );
+  assert.deepEqual(
+    problems(loadApiEnv, { ...API_PROD, SENTRY_DSN: 'http://key@host/1' }),
+    ['SENTRY_DSN must be a URL starting with https://'],
+  );
+});

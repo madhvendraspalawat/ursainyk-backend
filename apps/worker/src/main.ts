@@ -10,6 +10,7 @@ import { startParserWorker } from './parser-worker';
 import { scheduleCycles, startCyclesWorker } from './cycles-worker';
 import { startNotificationsWorker } from './notifications-worker';
 import { log } from './log';
+import { closeSentry, initSentry, reportError } from './sentry';
 import { createRedis as newRedis } from './redis';
 
 /** Below the orchestrator's kill timeout, so the worker exits on its own terms. */
@@ -19,6 +20,8 @@ async function main() {
   // Validate before anything connects (ADR-0017): in production a missing
   // setting stops the worker here rather than falling back to localhost.
   const env = loadWorkerEnv(process.env);
+  // Error reporting: nothing is initialised unless SENTRY_DSN is set.
+  initSentry(env.sentry);
   const db = createPrismaClient(env.databaseUrl);
   const createRedis = () => newRedis(env.redisUrl);
   const queueConnection = createRedis();
@@ -49,6 +52,10 @@ async function main() {
         attempts: job?.opts.attempts,
         error,
       });
+      // Reported once, when the job has no attempts left: a retry that
+      // later succeeds is not an incident.
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1))
+        reportError(error, { queue, jobName: job.name, jobId: job.id });
     });
     worker.on('error', (error) => {
       log.error('worker error', { queue, error });
@@ -85,6 +92,7 @@ async function main() {
       queueConnection.disconnect();
       workerConnection.disconnect();
       await db.$disconnect();
+      await closeSentry();
     })().then(
       () => process.exit(0),
       (e: unknown) => {
@@ -100,13 +108,17 @@ async function main() {
 // A promise nobody awaited has failed, or something threw outside any
 // handler: the process state is unknown. Say so in the log, then exit and
 // let the orchestrator start a clean one. Jobs in flight are retried.
+const fatal = (message: string, error: unknown) => {
+  log.error(message, { error });
+  reportError(error, {});
+  // Give the report two seconds to leave, then exit regardless.
+  void closeSentry().finally(() => process.exit(1));
+};
 process.on('unhandledRejection', (reason) => {
-  log.error('unhandled rejection, exiting', { error: reason });
-  process.exit(1);
+  fatal('unhandled rejection, exiting', reason);
 });
 process.on('uncaughtException', (error) => {
-  log.error('uncaught exception, exiting', { error });
-  process.exit(1);
+  fatal('uncaught exception, exiting', error);
 });
 
 main().catch((e: unknown) => {

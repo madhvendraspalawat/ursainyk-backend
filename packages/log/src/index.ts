@@ -148,3 +148,108 @@ export function createLogger(opts: {
     error: (m, f) => emit('error', m, f),
   };
 }
+
+/** The parts of an error-report event this package touches. Structural, so no SDK dependency. */
+export interface ReportEvent {
+  message?: string;
+  exception?: {
+    values?: {
+      type?: string;
+      value?: string;
+      stacktrace?: { frames?: Record<string, unknown>[] };
+    }[];
+  };
+  user?: unknown;
+  request?: unknown;
+  breadcrumbs?: unknown;
+  extra?: unknown;
+  server_name?: unknown;
+  modules?: unknown;
+  contexts?: Record<string, unknown>;
+  tags?: Record<string, unknown>;
+}
+
+/** Tags an event may carry. Ids and names of things, never values people typed. */
+const ALLOWED_TAGS = new Set([
+  'service',
+  'requestId',
+  'userId',
+  'method',
+  'route',
+  'queue',
+  'jobName',
+  'jobId',
+  'errorCode',
+]);
+
+/**
+ * Last gate before an error report leaves the process (ADR-0020).
+ *
+ * Removes everything that describes the caller or the machine (user,
+ * request, breadcrumbs, extra data, host name, module list, device and OS
+ * context) and redacts what is left. A database client error keeps its type
+ * and loses its message, which quotes query arguments. Stack frames keep
+ * file, function and line, and lose local variables and source lines.
+ *
+ * Mutates and returns the event, which is what the SDK's hook expects.
+ */
+export function scrubEvent<T extends object>(input: T): T {
+  // Structural on purpose: the SDK's event type changes between versions,
+  // and only the fields named in ReportEvent are touched.
+  const event = input as ReportEvent;
+  delete event.user;
+  delete event.request;
+  delete event.breadcrumbs;
+  delete event.extra;
+  delete event.server_name;
+  delete event.modules;
+  if (event.contexts) {
+    const { runtime, trace } = event.contexts;
+    event.contexts = {
+      ...(runtime !== undefined && { runtime }),
+      ...(trace !== undefined && { trace }),
+    };
+  }
+  if (event.message !== undefined) event.message = redact(event.message);
+  for (const value of event.exception?.values ?? []) {
+    if ((value.type ?? '').startsWith('PrismaClient'))
+      value.value = '[database error: message withheld]';
+    else if (value.value !== undefined)
+      value.value = redact(value.value).slice(0, 500);
+    for (const frame of value.stacktrace?.frames ?? []) {
+      delete frame.vars;
+      delete frame.pre_context;
+      delete frame.context_line;
+      delete frame.post_context;
+    }
+  }
+  if (event.tags) {
+    const tags: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(event.tags))
+      if (ALLOWED_TAGS.has(k) && (typeof v === 'string' || typeof v === 'number'))
+        tags[k] = typeof v === 'string' ? redact(v) : v;
+    event.tags = tags;
+  }
+  return input;
+}
+
+/**
+ * Settings that switch off every category of data the error-reporting SDK
+ * would otherwise collect by itself. No integration that gathers them is
+ * installed either; this is the second lock.
+ */
+export const NO_DATA_COLLECTION = {
+  userInfo: false,
+  cookies: false,
+  httpHeaders: false,
+  httpBodies: [] as never[],
+  urlQueryParams: false,
+  graphQL: { document: false, variables: false },
+  genAI: { inputs: false, outputs: false },
+  mcp: { inputs: false, outputs: false },
+  databaseQueryData: false,
+  queues: false,
+  stackFrameVariables: false,
+  frameContextLines: 0,
+};
+
