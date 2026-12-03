@@ -1,21 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 import type { AuthUser, JwtPayload } from './auth-user';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 900;
 
-export function jwtAccessSecret(): string {
-  return process.env.JWT_ACCESS_SECRET ?? 'change-me';
-}
-
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor() {
+  constructor(@Inject(APP_ENV) env: ApiEnv) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: jwtAccessSecret(),
+      secretOrKey: env.jwtAccessSecret,
     });
   }
 

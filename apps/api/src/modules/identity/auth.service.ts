@@ -1,10 +1,11 @@
 import { createHash, randomInt } from 'node:crypto';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { authenticator } from 'otplib';
 import * as argon2 from 'argon2';
 import type { TokenPair } from '@ursainyk/contracts';
 import type { Role } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OtpSender } from './otp.sender';
 import { TokenService } from './token.service';
@@ -40,6 +41,7 @@ export class AuthService {
     private readonly tokens: TokenService,
     private readonly otpSender: OtpSender,
     private readonly audit: AuditService,
+    @Inject(APP_ENV) private readonly env: ApiEnv,
   ) {}
 
   // ── Portal: email + password (+ TOTP for admin roles) ─────────────────────
@@ -84,7 +86,7 @@ export class AuthService {
           await this.auditLoginFailed(user.id, 'bad_totp');
           throw new UnauthorizedException('TOTP required');
         }
-      } else if (process.env.ADMIN_MFA_ENFORCE === '1') {
+      } else if (this.env.adminMfaEnforce) {
         // Production posture (ADR-0004: TOTP mandatory for admins): no admin
         // session without a verified authenticator. Enroll via /auth/totp/*.
         await this.auditLoginFailed(user.id, 'mfa_not_enrolled');

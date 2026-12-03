@@ -6,11 +6,8 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { DevConsoleOtpSender, OtpSender } from './otp.sender';
 import { Msg91OtpSender, otpSenderFactory } from './msg91-otp.sender';
-import {
-  ACCESS_TOKEN_TTL_SECONDS,
-  JwtStrategy,
-  jwtAccessSecret,
-} from './jwt.strategy';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
+import { ACCESS_TOKEN_TTL_SECONDS, JwtStrategy } from './jwt.strategy';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { PermissionsGuard } from './permissions.guard';
 import { TokenService } from './token.service';
@@ -25,9 +22,14 @@ import { UsersService } from './users.service';
 @Module({
   imports: [
     PassportModule,
-    JwtModule.register({
-      secret: jwtAccessSecret(),
-      signOptions: { expiresIn: ACCESS_TOKEN_TTL_SECONDS },
+    // Async: the secret comes from validated config at start-up, not from a
+    // read of process.env when this file is imported (ADR-0017).
+    JwtModule.registerAsync({
+      inject: [APP_ENV],
+      useFactory: (env: ApiEnv) => ({
+        secret: env.jwtAccessSecret,
+        signOptions: { expiresIn: ACCESS_TOKEN_TTL_SECONDS },
+      }),
     }),
   ],
   controllers: [AuthController, UsersController],
@@ -40,8 +42,8 @@ import { UsersService } from './users.service';
     Msg91OtpSender,
     {
       provide: OtpSender,
-      useFactory: otpSenderFactory, // MSG91 when configured, dev console otherwise
-      inject: [DevConsoleOtpSender, Msg91OtpSender],
+      useFactory: otpSenderFactory, // MSG91 when configured; dev console in development only
+      inject: [APP_ENV, DevConsoleOtpSender, Msg91OtpSender],
     },
     // Order matters: authenticate first, then authorize.
     { provide: APP_GUARD, useClass: JwtAuthGuard },

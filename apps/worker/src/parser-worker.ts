@@ -2,6 +2,7 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Worker, type Job } from 'bullmq';
 import type IORedis from 'ioredis';
 import type { Db } from '@ursainyk/db';
+import { s3ClientOptions, type WorkerEnv } from '@ursainyk/env';
 import {
   createResumeParser,
   validateResumeFile,
@@ -20,17 +21,15 @@ export const PARSER_QUEUE = 'parser';
  * authoritative; the Reviewer gate decides. At-least-once safe: reprocessing
  * a PARSED document is a no-op.
  */
-export function startParserWorker(connection: IORedis, db: Db): Worker<OutboxJob> {
-  const s3 = new S3Client({
-    endpoint: process.env.S3_ENDPOINT ?? 'http://localhost:9000',
-    region: process.env.S3_REGION ?? 'ap-south-1',
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? 'minio',
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? 'minio12345',
-    },
-  });
-  const bucket = process.env.S3_BUCKET ?? 'nabhahita-documents';
+export function startParserWorker(
+  connection: IORedis,
+  db: Db,
+  env: WorkerEnv,
+): Worker<OutboxJob> {
+  // Production: region only, credentials from the task role (ADR-0017).
+  const s3 = new S3Client(s3ClientOptions(env.s3));
+  const bucket = env.s3.bucket;
+  // Production requires the parser key, so the stub never runs there.
   const parser = createResumeParser();
 
   return new Worker<OutboxJob>(

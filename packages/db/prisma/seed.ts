@@ -18,7 +18,38 @@ const PORTAL_USERS: Array<{ email: string; name: string; role: Role }> = [
   { email: 'root@dev.local', name: 'Dev Super Admin', role: Role.SUPER_ADMIN },
 ];
 
+/**
+ * This seed creates a Super Admin with a published password. It must never
+ * run against a real environment. Two independent refusals (ADR-0017):
+ *  - the posture: only NODE_ENV=development or test may seed;
+ *  - the target: only a database on this machine or a private network.
+ */
+function assertSafeToSeed(): void {
+  const mode = process.env.NODE_ENV;
+  if (mode !== 'development' && mode !== 'test')
+    throw new Error(
+      'seed refused: NODE_ENV must be development or test (this seed creates accounts with a known password)',
+    );
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error('seed refused: DATABASE_URL is not set');
+  const host = new URL(url).hostname;
+  const local =
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    !host.includes('.') || // a docker-compose service name
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+  if (!local)
+    throw new Error(
+      'seed refused: DATABASE_URL does not point at a local or private-network database',
+    );
+}
+
 async function main() {
+  assertSafeToSeed();
   const db = createPrismaClient();
   const passwordHash = await argon2.hash(DEV_PASSWORD, { type: argon2.argon2id });
 
