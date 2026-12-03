@@ -42,14 +42,23 @@ describe('scoping & masking (e2e)', () => {
   });
 
   it('masks employer identity in the ESM feed — not even the org uuid leaks', async () => {
-    const feed = await request(http)
-      .get('/requirements')
-      .set('authorization', `Bearer ${esm}`)
-      .expect(200);
-    expect(JSON.stringify(feed.body)).not.toContain('orgId');
-    const mine = feed.body.items.find(
-      (r: { id: string }) => r.id === requirementId,
-    );
+    // Other suites seed requirements into the same territory, so walk the
+    // feed rather than assume ours is on the first page.
+    let mine: { id: string } | undefined;
+    let cursor: string | null = null;
+    do {
+      const feed = await request(http)
+        .get(`/requirements?limit=100${cursor ? `&cursor=${cursor}` : ''}`)
+        .set('authorization', `Bearer ${esm}`)
+        .expect(200);
+      expect(JSON.stringify(feed.body)).not.toContain('orgId');
+      const page = feed.body as {
+        items: { id: string }[];
+        nextCursor: string | null;
+      };
+      mine ??= page.items.find((r) => r.id === requirementId);
+      cursor = page.nextCursor;
+    } while (!mine && cursor);
     expect(mine).toBeDefined();
     // Contractor's own view DOES carry the org.
     const own = await request(http)
@@ -93,19 +102,27 @@ describe('scoping & masking (e2e)', () => {
       .get('/candidates/me')
       .set('authorization', `Bearer ${candidateToken}`)
       .expect(200); // creates the unassigned draft
-    const esmList = await request(http)
-      .get('/candidates?limit=100')
-      .set('authorization', `Bearer ${esm}`)
-      .expect(200);
-    const phones = esmList.body.items.map((c: { phone: string }) => c.phone);
-    expect(phones).not.toContain(`+9197${RUN}12`);
-    const opsList = await request(http)
-      .get('/candidates?limit=100')
-      .set('authorization', `Bearer ${ops}`)
-      .expect(200);
-    expect(opsList.body.items.map((c: { phone: string }) => c.phone)).toContain(
-      `+9197${RUN}12`,
-    );
+    // Other suites seed candidates too, so walk every page rather than
+    // assume one page holds the whole list.
+    const allPhones = async (token: string): Promise<string[]> => {
+      const phones: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const res = await request(http)
+          .get(`/candidates?limit=100${cursor ? `&cursor=${cursor}` : ''}`)
+          .set('authorization', `Bearer ${token}`)
+          .expect(200);
+        const page = res.body as {
+          items: { phone: string }[];
+          nextCursor: string | null;
+        };
+        phones.push(...page.items.map((c) => c.phone));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return phones;
+    };
+    expect(await allPhones(esm)).not.toContain(`+9197${RUN}12`);
+    expect(await allPhones(ops)).toContain(`+9197${RUN}12`);
   });
 
   it('reserves the review queue for the Reviewer role alone', async () => {
