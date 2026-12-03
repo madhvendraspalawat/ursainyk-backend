@@ -1,0 +1,23 @@
+{
+  "name": "@ursainyk/log",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Structured log lines and redaction shared by the API and the worker: no phone, email or token leaves the process in a log",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "echo \"(lint) @ursainyk/log — no linter configured yet\"",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@ursainyk/config": "workspace:*",
+    "typescript": "~5.9.3",
+    "tsx": "^4.20.0",
+    "@types/node": "^24.0.0"
+  }
+}
