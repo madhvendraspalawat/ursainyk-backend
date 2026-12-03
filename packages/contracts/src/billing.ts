@@ -30,7 +30,7 @@ export const BillingRunResultSchema = z.object({
   linesSkipped: z.number().int().min(0),
   /** Sum of the lines this run appended. */
   writtenTotals: BillingTotalsSchema,
-  /** Sum of every ledger line for the period after this run. */
+  /** Net of every ledger line for the period after this run (credits subtracted). */
   periodLedgerTotals: BillingTotalsSchema,
   totals: BillingTotalsSchema.meta({
     deprecated: true,
@@ -39,6 +39,36 @@ export const BillingRunResultSchema = z.object({
   }),
 });
 export type BillingRunResult = z.infer<typeof BillingRunResultSchema>;
+
+/**
+ * One contractor's invoice for one month, projected from the ledger.
+ * `totalPaise` is NET of credit notes (ADR-0016): what is owed.
+ */
+export const InvoiceProjectionSchema = z.object({
+  orgId: z.string().uuid().nullable(),
+  period: PeriodSchema,
+  totalPaise: PaiseSchema,
+  /** Amount reversed by credit notes in this month, as a positive figure. */
+  creditedPaise: PaiseSchema,
+  /** Number of heads charged. Credit lines are not counted. */
+  lines: z.number().int().min(0),
+});
+export const InvoiceListResultSchema = z.array(InvoiceProjectionSchema);
+
+/**
+ * One centre's payout for one month, projected from the ledger.
+ * `totalPaise` is NET of clawbacks (ADR-0016): what the centre is due.
+ */
+export const PayoutProjectionSchema = z.object({
+  centreId: z.string().uuid().nullable(),
+  period: PeriodSchema,
+  totalPaise: PaiseSchema,
+  /** Amount clawed back in this month, as a positive figure. */
+  clawedBackPaise: PaiseSchema,
+  /** Number of heads paid for. Clawback lines are not counted. */
+  lines: z.number().int().min(0),
+});
+export const PayoutListResultSchema = z.array(PayoutProjectionSchema);
 
 export const LedgerQuerySchema = z.object({
   period: PeriodSchema.optional(),

@@ -95,8 +95,8 @@ export class AnomaliesService {
         byContractor.set(orgId, (byContractor.get(orgId) ?? 0) + 1);
       }
 
-      // Billable current facts in months that have ended, with no invoice
-      // line: an approved upward correction (or any late fact) waiting for
+      // Billable current facts in months that have ended, with no open
+      // invoice line: an approved upward correction (or any late fact) waiting for
       // Finance to rerun that month.
       const unbilled = await tx.$queryRaw<{ period: string; count: number }[]>`
         SELECT v.period, count(*)::int AS count
@@ -106,9 +106,14 @@ export class AnomaliesService {
           AND NOT EXISTS (
             SELECT 1 FROM "Verification" s WHERE s."supersedesId" = v.id)
           AND NOT EXISTS (
+            -- an OPEN head: an invoice line whose cycle has no credit (ADR-0016)
             SELECT 1 FROM "LedgerEntry" l
             WHERE l."placementId" = v."placementId" AND l.period = v.period
-              AND l.kind = 'INVOICE_LINE')
+              AND l.kind = 'INVOICE_LINE'
+              AND NOT EXISTS (
+                SELECT 1 FROM "LedgerEntry" c
+                WHERE c."placementId" = l."placementId" AND c.period = l.period
+                  AND c.kind = 'INVOICE_CREDIT' AND c.cycle = l.cycle))
         GROUP BY v.period
         ORDER BY v.period`;
 

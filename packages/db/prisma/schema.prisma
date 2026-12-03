@@ -568,12 +568,17 @@ model VerificationCorrection {
 enum LedgerKind {
   INVOICE_LINE
   PAYOUT_LINE
+  INVOICE_CREDIT // reverses an INVOICE_LINE of the same cycle (negative)
+  PAYOUT_CLAWBACK // reverses a PAYOUT_LINE of the same cycle (negative)
 }
 
 /// Append-only (trigger). Invoices/payouts are projections over these rows —
 /// derived numbers are recomputable, never hand-edited.
-/// One line per placement, period and kind (ADR-0013): the database, not the
-/// caller's key, is what stops a month being billed twice.
+/// One line per placement, period, kind and cycle (ADR-0013, ADR-0016): the
+/// database, not the caller's key, is what stops a month being billed twice.
+/// A billed line is undone by a reversal line of the same cycle, stored
+/// negative; billing again writes the next cycle. Guards in the migration
+/// keep at most one uncredited invoice line per placement and period.
 model LedgerEntry {
   id             BigInt     @id @default(autoincrement())
   at             DateTime   @default(now())
@@ -585,9 +590,11 @@ model LedgerEntry {
   orgId          String?
   centreId       String?
   placementId    String
+  /// 1 for the first bill; the bill after a credit is the previous + 1.
+  cycle          Int        @default(1)
   idempotencyKey String     @unique
 
-  @@unique([placementId, period, kind])
+  @@unique([placementId, period, kind, cycle])
   @@index([period, kind])
   @@index([orgId, period])
   @@index([centreId, period])

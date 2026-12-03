@@ -18,8 +18,14 @@ import {
   type Prisma,
 } from '@ursainyk/db';
 import {
+  billingCycle,
   computeBillingRun,
   currentPeriod,
+  isReversal,
+  ledgerKey,
+  netBySide,
+  positionOf,
+  type LedgerKind,
   type BillingRates,
   type VerificationFact,
 } from '@ursainyk/engine-billing';
@@ -30,23 +36,8 @@ import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
 
-/**
- * Server-built ledger key (ADR-0013). Derived only from what the line is, so
- * it can never disagree with the (placementId, period, kind) constraint and
- * never depends on what key the caller sent.
- */
-function ledgerKey(period: string, placementId: string, kind: string): string {
-  return `bill:v1:${period}:${placementId}:${kind}`;
-}
-
 /** Billing writes a few statements; fail fast rather than hold locks. */
 const RUN_TX_TIMEOUT_MS = 10_000;
-
-type LineKind = 'INVOICE_LINE' | 'PAYOUT_LINE';
-interface LineAmount {
-  kind: LineKind;
-  amountPaise: bigint;
-}
 
 function byPlacement<T extends { placementId: string }>(a: T, b: T): number {
   return a.placementId < b.placementId
@@ -56,24 +47,67 @@ function byPlacement<T extends { placementId: string }>(a: T, b: T): number {
       : 0;
 }
 
-function sumByKind(lines: LineAmount[]) {
-  let invoiced = 0n;
-  let payout = 0n;
-  for (const l of lines) {
-    if (l.kind === 'INVOICE_LINE') invoiced += l.amountPaise;
-    else payout += l.amountPaise;
+/** Net totals per side as paise strings. Reversals are negative, so a sum is the net. */
+function totalsOf(lines: { kind: LedgerKind; amountPaise: bigint }[]) {
+  const net = netBySide(lines);
+  return {
+    invoicedPaise: net.invoicePaise.toString(),
+    payoutPaise: net.payoutPaise.toString(),
+  };
+}
+
+/**
+ * Fold (party, period, kind) groups into one row per party and period:
+ * net amount, the reversed amount as a positive figure, and the number of
+ * charges (reversal lines are not counted as lines billed).
+ */
+function foldProjection<
+  G extends {
+    period: string;
+    kind: LedgerKind;
+    _sum: { amountPaise: bigint | null };
+    _count: number;
+  },
+>(groups: G[], partyOf: (g: G) => string | null) {
+  const out = new Map<
+    string,
+    {
+      party: string | null;
+      period: string;
+      netPaise: bigint;
+      reversedPaise: bigint;
+      charges: number;
+    }
+  >();
+  for (const g of groups) {
+    const party = partyOf(g);
+    const key = `${party}:${g.period}`;
+    const row = out.get(key) ?? {
+      party,
+      period: g.period,
+      netPaise: 0n,
+      reversedPaise: 0n,
+      charges: 0,
+    };
+    const sum = g._sum.amountPaise ?? 0n;
+    row.netPaise += sum;
+    if (isReversal(g.kind)) row.reversedPaise -= sum;
+    else row.charges += g._count;
+    out.set(key, row);
   }
-  return { invoicedPaise: invoiced.toString(), payoutPaise: payout.toString() };
+  return [...out.values()];
 }
 
 /**
  * Manual-assisted billing runs (R1): a Finance human triggers, the pure
  * engine computes, the ledger records append-only lines (ADR-0005).
  *
- * What stops a month being billed twice is the database (ADR-0013): the
- * ledger holds at most one line per placement, period and kind, so a rerun,
- * whatever key it carries, appends only the lines that are missing (late
- * verification facts) and never touches or reprices existing ones.
+ * What stops a month being billed twice is the database (ADR-0013,
+ * ADR-0016): the ledger holds at most one line per placement, period, kind
+ * and cycle, and at most one uncredited invoice line per placement and
+ * period. So a rerun, whatever key it carries, appends only the lines that
+ * are missing (late verification facts, or a month billed again after a
+ * credit) and never touches or reprices existing ones.
  * Invoices/payouts are GROUP BY projections over the ledger — never stored,
  * never edited.
  */
@@ -111,33 +145,68 @@ export class BillingService {
           throw new ConflictException('no verification facts for period');
 
         const result = computeBillingRun(facts, rates);
+
+        // Where each placement's month stands (ADR-0016): an open head is
+        // already billed and its lines will collide and be skipped; a
+        // credited one is billed again in the next cycle.
+        const before = await tx.ledgerEntry.findMany({
+          where: { period },
+          select: { placementId: true, kind: true, cycle: true },
+        });
+        const linesOf = new Map<
+          string,
+          { kind: LedgerKind; cycle: number }[]
+        >();
+        for (const l of before) {
+          const list = linesOf.get(l.placementId) ?? [];
+          list.push(l);
+          linesOf.set(l.placementId, list);
+        }
+        const cycleFor = (placementId: string) =>
+          billingCycle(positionOf(linesOf.get(placementId) ?? []));
+
         // Insert order is contractual (ADR-0013): invoice lines then payout
         // lines, each by placementId. Two concurrent runs then take index
-        // locks in the same order and cannot deadlock.
-        const rows: Prisma.LedgerEntryCreateManyInput[] = [
-          ...[...result.invoiceLines]
-            .sort(byPlacement)
-            .map((l): Prisma.LedgerEntryCreateManyInput => ({
+        // locks in the same order and cannot deadlock. The payout guard also
+        // needs its invoice line to come first.
+        const rows = [
+          ...[...result.invoiceLines].sort(byPlacement).map((l) => {
+            const cycle = cycleFor(l.placementId);
+            return {
               runId,
               period,
-              kind: 'INVOICE_LINE',
+              kind: 'INVOICE_LINE' as const,
+              cycle,
               amountPaise: l.amountPaise,
               orgId: l.orgId,
               placementId: l.placementId,
-              idempotencyKey: ledgerKey(period, l.placementId, 'INVOICE_LINE'),
-            })),
-          ...[...result.payoutLines]
-            .sort(byPlacement)
-            .map((l): Prisma.LedgerEntryCreateManyInput => ({
+              idempotencyKey: ledgerKey(
+                period,
+                l.placementId,
+                'INVOICE_LINE',
+                cycle,
+              ),
+            };
+          }),
+          ...[...result.payoutLines].sort(byPlacement).map((l) => {
+            const cycle = cycleFor(l.placementId);
+            return {
               runId,
               period,
-              kind: 'PAYOUT_LINE',
+              kind: 'PAYOUT_LINE' as const,
+              cycle,
               amountPaise: l.amountPaise,
               centreId: l.centreId,
               placementId: l.placementId,
-              idempotencyKey: ledgerKey(period, l.placementId, 'PAYOUT_LINE'),
-            })),
-        ];
+              idempotencyKey: ledgerKey(
+                period,
+                l.placementId,
+                'PAYOUT_LINE',
+                cycle,
+              ),
+            };
+          }),
+        ] satisfies Prisma.LedgerEntryCreateManyInput[];
 
         // ON CONFLICT DO NOTHING: lines already in the ledger are skipped; a
         // concurrent run for the same period waits for ours, then skips.
@@ -152,24 +221,31 @@ export class BillingService {
 
         // A skip does not say which constraint caused it, so prove the
         // outcome instead: every computed line must now be in the ledger for
-        // this period. Anything else would be a silent under-bill — roll back.
+        // this period, in its cycle. Anything else would be a silent
+        // under-bill — roll back.
         const ledger = await tx.ledgerEntry.findMany({
           where: { period },
-          select: { placementId: true, kind: true, amountPaise: true },
+          select: {
+            placementId: true,
+            kind: true,
+            cycle: true,
+            amountPaise: true,
+          },
         });
         const present = new Set(
-          ledger.map((l) => `${l.placementId}:${l.kind}`),
+          ledger.map((l) => `${l.placementId}:${l.kind}:${l.cycle}`),
         );
         const missing = rows.filter(
-          (r) => !present.has(`${r.placementId}:${r.kind}`),
+          (r) => !present.has(`${r.placementId}:${r.kind}:${r.cycle}`),
         );
         if (missing.length > 0)
           throw new InternalServerErrorException(
             `billing run aborted: ${missing.length} computed line(s) absent from the ledger for ${period}`,
           );
 
-        const writtenTotals = sumByKind(written);
-        const periodLedgerTotals = sumByKind(ledger);
+        const writtenTotals = totalsOf(written);
+        // Net of any credits: what the ledger says is owed for the month.
+        const periodLedgerTotals = totalsOf(ledger);
         const linesSkipped = rows.length - written.length;
 
         if (written.length > 0)
@@ -219,7 +295,10 @@ export class BillingService {
     );
   }
 
-  /** Invoice projection, grouped per org. Contractor sees own org only. */
+  /**
+   * Invoice projection per contractor and month. `totalPaise` is NET of
+   * credit notes: what the contractor owes. Contractor sees own org only.
+   */
   async invoices(actor: AuthUser, q: LedgerQuery) {
     const orgFilter =
       scopeOf(actor.roles, 'invoice', 'read') === 'org'
@@ -228,24 +307,30 @@ export class BillingService {
           ? { orgId: q.orgId }
           : {};
     const groups = await this.prisma.db.ledgerEntry.groupBy({
-      by: ['orgId', 'period'],
+      by: ['orgId', 'period', 'kind'],
       where: {
-        kind: 'INVOICE_LINE',
+        kind: { in: ['INVOICE_LINE', 'INVOICE_CREDIT'] },
         ...(q.period && { period: q.period }),
         ...orgFilter,
       },
       _sum: { amountPaise: true },
       _count: true,
+      orderBy: [{ period: 'asc' }, { orgId: 'asc' }],
     });
-    return groups.map((g) => ({
-      orgId: g.orgId,
-      period: g.period,
-      totalPaise: (g._sum.amountPaise ?? 0n).toString(),
-      lines: g._count,
+    return foldProjection(groups, (g) => g.orgId).map((p) => ({
+      orgId: p.party,
+      period: p.period,
+      totalPaise: p.netPaise.toString(),
+      creditedPaise: p.reversedPaise.toString(),
+      lines: p.charges,
     }));
   }
 
-  /** Payout projection, grouped per centre. ESM sees own centres only. */
+  /**
+   * Payout projection per centre and month. `totalPaise` is NET of
+   * clawbacks: what the centre is due. ESM sees own centres only. Carries
+   * no contractor or credit-note identity (ADR-0007).
+   */
   async payouts(actor: AuthUser, q: LedgerQuery) {
     let centreFilter: object = q.centreId ? { centreId: q.centreId } : {};
     if (scopeOf(actor.roles, 'payout', 'read') === 'own') {
@@ -256,20 +341,22 @@ export class BillingService {
       centreFilter = { centreId: { in: memberships.map((m) => m.centreId) } };
     }
     const groups = await this.prisma.db.ledgerEntry.groupBy({
-      by: ['centreId', 'period'],
+      by: ['centreId', 'period', 'kind'],
       where: {
-        kind: 'PAYOUT_LINE',
+        kind: { in: ['PAYOUT_LINE', 'PAYOUT_CLAWBACK'] },
         ...(q.period && { period: q.period }),
         ...centreFilter,
       },
       _sum: { amountPaise: true },
       _count: true,
+      orderBy: [{ period: 'asc' }, { centreId: 'asc' }],
     });
-    return groups.map((g) => ({
-      centreId: g.centreId,
-      period: g.period,
-      totalPaise: (g._sum.amountPaise ?? 0n).toString(),
-      lines: g._count,
+    return foldProjection(groups, (g) => g.centreId).map((p) => ({
+      centreId: p.party,
+      period: p.period,
+      totalPaise: p.netPaise.toString(),
+      clawedBackPaise: p.reversedPaise.toString(),
+      lines: p.charges,
     }));
   }
 

@@ -27,6 +27,7 @@ import {
   currentPeriod,
   isBillable,
   lastCorrectableDate,
+  positionOf,
 } from '@ursainyk/engine-billing';
 import { scopeOf } from '@ursainyk/rbac';
 import { Clock } from '../../common/clock';
@@ -560,15 +561,30 @@ export class CorrectionsService {
         take: q.limit,
       });
       const lines = await tx.ledgerEntry.findMany({
-        where: { placementId: { in: facts.map((f) => f.placementId) } },
-        select: { placementId: true, period: true },
+        where: {
+          placementId: { in: facts.map((f) => f.placementId) },
+          kind: { in: ['INVOICE_LINE', 'INVOICE_CREDIT'] },
+        },
+        select: { placementId: true, period: true, kind: true, cycle: true },
       });
       return { facts, lines };
     };
     const { facts, lines } = wide
       ? await withGlobalScope(this.prisma.db, find)
       : await withTerritoryScope(this.prisma.db, actor.territoryIds, find);
-    const billed = new Set(lines.map((l) => `${l.placementId}:${l.period}`));
+    // Billed = an open head for the person-month (ADR-0016).
+    const byPersonMonth = new Map<string, typeof lines>();
+    for (const l of lines) {
+      const key = `${l.placementId}:${l.period}`;
+      const list = byPersonMonth.get(key) ?? [];
+      list.push(l);
+      byPersonMonth.set(key, list);
+    }
+    const billed = new Set(
+      [...byPersonMonth]
+        .filter(([, list]) => positionOf(list).open)
+        .map(([key]) => key),
+    );
     return {
       items: facts.map((f) => ({
         id: f.id,
