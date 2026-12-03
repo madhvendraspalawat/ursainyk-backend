@@ -88,4 +88,17 @@ export class CorrectionsController {
     const { note } = CorrectionRejectSchema.parse(body);
     return this.corrections.reject(actor, IdSchema.parse(id), note);
   }
+
+  /** Close a blocked request without a credit note. Note required. */
+  @Post('verification-corrections/:id/dismiss')
+  @HttpCode(200)
+  @Require('credit_note:approve')
+  dismiss(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const { note } = CorrectionRejectSchema.parse(body);
+    return this.corrections.dismiss(actor, IdSchema.parse(id), note);
+  }
 }

@@ -128,11 +128,14 @@ describe('verification corrections (e2e)', () => {
   beforeAll(async () => {
     app = await createApp({ clock });
     http = app.getHttpServer();
+    // Its own ESM Manager: the auth suite switches two-factor login on for
+    // the seed one, which would make this suite depend on run order.
+    const ownManager = await seedPortalUser({ roles: ['ESM_MANAGER'] });
     [esm, finance, ops, manager] = await Promise.all([
       login(app, 'esm@dev.local'),
       login(app, 'finance@dev.local'),
       login(app, 'ops@dev.local'),
-      login(app, 'esm-manager@dev.local'),
+      login(app, ownManager.email),
     ]);
     esmUserId = (
       await db().user.findUniqueOrThrow({ where: { email: 'esm@dev.local' } })
@@ -577,9 +580,14 @@ describe('verification corrections (e2e)', () => {
           (r) => r.centreId === centreId && r.direction === 'DOWN',
         ),
       ).toBe(true);
+      // Downward corrections by centres. The row a credit note writes is
+      // head office's own doing and is not counted here.
       expect(c.downwardByContractor.find((r) => r.orgId === orgId)!.count).toBe(
         await db().verificationCorrection.count({
-          where: { direction: 'DOWN' },
+          where: {
+            direction: 'DOWN',
+            NOT: { status: 'APPLIED', creditNoteId: { not: null } },
+          },
         }),
       );
       expect(c.approvalsByPair).toContainEqual(

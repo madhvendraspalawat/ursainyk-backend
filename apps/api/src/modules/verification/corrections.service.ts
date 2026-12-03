@@ -18,14 +18,11 @@ import {
   withGlobalScope,
   withTerritoryScope,
   type Prisma,
-  type Verification,
   type VerificationCorrection,
 } from '@ursainyk/db';
 import {
   correctionDirection,
   correctionWindowEnd,
-  currentPeriod,
-  isBillable,
   lastCorrectableDate,
   positionOf,
 } from '@ursainyk/engine-billing';
@@ -37,6 +34,7 @@ import { DecisionService } from '../audit/decision.service';
 import { personMonthBilled } from '../billing/person-month-billed';
 import type { AuthUser } from '../identity/auth-user';
 import { OutboxService } from '../notifications/outbox.service';
+import { FactWriter } from './fact-writer';
 
 /** How long a correction waits for a billing run on its period before answering "retry". */
 const PERIOD_LOCK_WAIT_MS = 3_000;
@@ -61,7 +59,7 @@ export interface CorrectionView {
   reasonCode: string;
   reason: string | null;
   centreId: string | null;
-  requestedById: string;
+  requestedById?: string;
   decidedById?: string | null;
   decidedAt: Date | null;
   decisionNote: string | null;
@@ -81,7 +79,13 @@ function view(c: VerificationCorrection, wide: boolean): CorrectionView {
     reasonCode: c.reasonCode,
     reason: c.reason,
     centreId: c.centreId,
-    requestedById: c.requestedById,
+    // The correction a credit note wrote (APPLIED, with a credit note) was
+    // filed by head office: a centre sees that it happened, not who did it.
+    // A centre's own request that a credit note resolved (CREDITED) keeps
+    // its filer. The credit note id is never returned here.
+    ...((wide || !(c.status === 'APPLIED' && c.creditNoteId !== null)) && {
+      requestedById: c.requestedById,
+    }),
     ...(wide && { decidedById: c.decidedById }),
     decidedAt: c.decidedAt,
     decisionNote: c.decisionNote,
@@ -133,6 +137,7 @@ export class CorrectionsService {
     private readonly decisions: DecisionService,
     private readonly outbox: OutboxService,
     private readonly clock: Clock,
+    private readonly facts: FactWriter,
   ) {}
 
   // ── Centre: correct a fact, or request an upward correction ───────────────
@@ -310,7 +315,13 @@ export class CorrectionsService {
         const correction = await tx.verificationCorrection.create({
           data: { ...base, status: 'APPLIED' },
         });
-        await this.applyFact(tx, correction, fact, subjectKey, now);
+        await this.facts.supersede(tx, {
+          correction,
+          previous: fact,
+          subjectKey,
+          now,
+          actorRole: 'ESM_CENTRE',
+        });
         return { kind: 'applied', correction };
       },
       { timeout: TX_TIMEOUT_MS },
@@ -411,7 +422,13 @@ export class CorrectionsService {
           { correctionId: id, decision: 'APPROVED' },
           tx,
         );
-        await this.applyFact(tx, approved, fact, subjectKey, now);
+        await this.facts.supersede(tx, {
+          correction: approved,
+          previous: fact,
+          subjectKey,
+          now,
+          actorRole: 'ESM_CENTRE',
+        });
         await this.audit.record(
           {
             actorType: 'user',
@@ -500,6 +517,100 @@ export class CorrectionsService {
           tx,
         );
         return { kind: 'done', correction: rejected };
+      },
+      { timeout: TX_TIMEOUT_MS },
+    );
+    if (outcome.kind === 'busy') throw this.busy(pre.period);
+    return view(outcome.correction, true);
+  }
+
+  /**
+   * Close a centre's blocked request without a credit (ADR-0016): head
+   * office looked and the fact stands. Otherwise a wrong request would sit
+   * in the backlog for ever. The same people who may not decide a credit
+   * note for this person-month may not dismiss its request.
+   */
+  async dismiss(
+    actor: AuthUser,
+    id: string,
+    note: string,
+  ): Promise<CorrectionView> {
+    const pre = await this.prisma.db.verificationCorrection.findUnique({
+      where: { id },
+      select: { placementId: true, period: true },
+    });
+    if (!pre) throw new NotFoundException('correction not found');
+    const now = this.clock.now();
+
+    const outcome = await withGlobalScope(
+      this.prisma.db,
+      async (tx): Promise<DecideOutcome> => {
+        if (!(await tryLockPeriodShared(tx, pre.period, PERIOD_LOCK_WAIT_MS)))
+          return { kind: 'busy' };
+        await lockPersonMonth(tx, pre.placementId, pre.period);
+
+        const request = await tx.verificationCorrection.findUniqueOrThrow({
+          where: { id },
+        });
+        if (
+          request.status === 'DISMISSED' &&
+          request.decidedById === actor.userId
+        )
+          return { kind: 'done', correction: request };
+        if (request.status !== 'BLOCKED_BILLED')
+          throw conflict(
+            'CORRECTION_NOT_BLOCKED',
+            `only a blocked request can be dismissed; this one is ${request.status.toLowerCase()}`,
+          );
+        await this.assertMayDecide(tx, actor, request);
+        const placement = await tx.placement.findUniqueOrThrow({
+          where: { id: request.placementId },
+          select: { requirement: { select: { orgId: true } } },
+        });
+        const contractorMember = await tx.contractorMembership.findFirst({
+          where: { userId: actor.userId, orgId: placement.requirement.orgId },
+          select: { userId: true },
+        });
+        if (contractorMember)
+          throw new ForbiddenException(
+            'a member of the contractor concerned cannot decide this request',
+          );
+
+        const { count } = await tx.verificationCorrection.updateMany({
+          where: { id, status: 'BLOCKED_BILLED' },
+          data: {
+            status: 'DISMISSED',
+            decidedById: actor.userId,
+            decidedAt: now,
+            decisionNote: note,
+            openKey: null,
+          },
+        });
+        if (count === 0)
+          throw conflict(
+            'CORRECTION_NOT_BLOCKED',
+            'this request was resolved by someone else',
+          );
+        const dismissed = await tx.verificationCorrection.findUniqueOrThrow({
+          where: { id },
+        });
+        await this.outbox.emit(
+          'verification.correction_resolved',
+          { correctionId: id },
+          tx,
+        );
+        await this.audit.record(
+          {
+            actorType: 'user',
+            actorId: actor.userId,
+            action: 'verification.correction_dismiss',
+            entity: 'Placement',
+            entityId: dismissed.placementId,
+            data: { correctionId: id, period: dismissed.period },
+          },
+          tx,
+        );
+        return { kind: 'done', correction: dismissed };
       },
       { timeout: TX_TIMEOUT_MS },
     );
@@ -625,91 +736,6 @@ export class CorrectionsService {
           'a member of the centre that would be paid cannot decide this request',
         );
     }
-  }
-
-  /**
-   * The one place a superseding fact is written, for the immediate and the
-   * approved path alike. `correction` must already be APPLIED or APPROVED;
-   * the database guard checks it matches. Writes the fact, its outbox event,
-   * then the audit and decision rows (chain lock from there to commit).
-   */
-  private async applyFact(
-    tx: Prisma.TransactionClient,
-    correction: VerificationCorrection,
-    previous: Verification,
-    subjectKey: string,
-    now: Date,
-  ): Promise<Verification> {
-    const fact = await tx.verification.create({
-      data: {
-        placementId: correction.placementId,
-        period: correction.period,
-        outcome: correction.toOutcome,
-        // The centre user attested the corrected outcome; an approver only
-        // allowed it to take effect.
-        submittedById: correction.requestedById,
-        revision: previous.revision + 1,
-        supersedesId: previous.id,
-        correctionId: correction.id,
-      },
-    });
-    // A newly billable fact for a month that has ended gets its lines only
-    // when Finance reruns that month.
-    const needsBillingRerun =
-      isBillable(fact.outcome) &&
-      correction.period < currentPeriod(now) &&
-      !(await personMonthBilled(tx, fact.placementId, fact.period));
-    await this.outbox.emit(
-      'verification.corrected',
-      {
-        placementId: fact.placementId,
-        period: fact.period,
-        outcome: fact.outcome,
-        revision: fact.revision,
-        correctionId: correction.id,
-        needsBillingRerun,
-      },
-      tx,
-    );
-    await this.audit.record(
-      {
-        actorType: 'user',
-        actorId: correction.requestedById,
-        action: 'verification.correct',
-        entity: 'Placement',
-        entityId: fact.placementId,
-        data: {
-          correctionId: correction.id,
-          period: fact.period,
-          from: previous.outcome,
-          to: fact.outcome,
-          revision: fact.revision,
-          direction: correction.direction,
-          reasonCode: correction.reasonCode,
-        },
-      },
-      tx,
-    );
-    await this.decisions.recordDecision(
-      {
-        decisionType: 'VERIFICATION_OUTCOME',
-        subjectType: 'placement',
-        subjectId: fact.placementId,
-        actorRole: 'ESM_CENTRE',
-        actorId: correction.requestedById,
-        output: {
-          period: fact.period,
-          outcome: fact.outcome,
-          revision: fact.revision,
-          corrects: { revision: previous.revision, outcome: previous.outcome },
-          direction: correction.direction,
-        },
-        label: fact.outcome.toLowerCase(),
-        consentBasis: 'consent:v1',
-      },
-      { tx, subjectKey },
-    );
-    return fact;
   }
 
   private busy(period: string) {

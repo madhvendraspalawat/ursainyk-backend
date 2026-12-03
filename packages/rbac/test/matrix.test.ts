@@ -191,3 +191,20 @@ test('Ops can read verification facts, which it needs to approve corrections', (
   assert.equal(can(['OPS'], 'verification', 'create'), false);
 });
 
+test('credit notes: Finance issues, Finance or Ops approves, nobody outside head office sees them (ADR-0016)', () => {
+  const issuers = ROLES.filter((r) => can([r], 'credit_note', 'create'));
+  assert.deepEqual(issuers, ['FINANCE']);
+  const approvers = ROLES.filter((r) => can([r], 'credit_note', 'approve'));
+  assert.deepEqual([...approvers].sort(), ['FINANCE', 'OPS']);
+  const readers = ROLES.filter((r) => can([r], 'credit_note', 'read'));
+  assert.deepEqual([...readers].sort(), ['ESM_MANAGER', 'FINANCE', 'OPS', 'SUPER_ADMIN']);
+  for (const r of readers) assert.equal(scopeOf([r], 'credit_note', 'read'), 'all');
+  // ESM Manager can create centre logins, so it reads but does not approve money.
+  assert.equal(can(['ESM_MANAGER'], 'credit_note', 'approve'), false);
+  assert.equal(can(['SUPER_ADMIN'], 'credit_note', 'approve'), false);
+  // The parties to the money never see or touch a credit note.
+  for (const r of ['CANDIDATE', 'ESM_CENTRE', 'CONTRACTOR', 'REVIEWER', 'SALES_BD'] as const)
+    for (const a of ['create', 'read', 'approve'] as const)
+      assert.equal(can([r], 'credit_note', a), false, `${r} ${a}`);
+});
+

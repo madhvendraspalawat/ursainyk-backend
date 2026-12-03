@@ -28,6 +28,7 @@ export const RESOURCES = [
   'verification_correction', // ADR-0015: centre files, head office approves upward changes
   'invoice',
   'payout',
+  'credit_note', // ADR-0016: Finance issues, a second person approves; reverses a billed person-month
   'territory',
   'esm_centre',
   'contractor_org',
@@ -98,6 +99,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     placement: { actions: ['read'], scope: 'all' },
     verification: { actions: ['read'], scope: 'all' }, // must see the fact it approves a correction of
     verification_correction: { actions: ['read', 'approve'], scope: 'all' },
+    credit_note: { actions: ['read', 'approve'], scope: 'all' }, // the second person; cannot issue
     esm_centre: { actions: ['read'], scope: 'all' }, // entity management (task 34)
     match_suggestion: { actions: [...CRU], scope: 'all' }, // manual-assisted matching
     analytics: { actions: ['read'], scope: 'all' },
@@ -109,6 +111,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     verification_correction: { actions: ['read', 'approve'], scope: 'all' },
     invoice: { actions: CRU, scope: 'all' },
     payout: { actions: CRU, scope: 'all' },
+    credit_note: { actions: ['create', 'read', 'approve'], scope: 'all' }, // approves another Finance user's note, never their own
     analytics: { actions: ['read'], scope: 'all' },
     audit_log: { actions: ['read'], scope: 'all' }, // ADMIN tier only (ADR-0012)
   },
@@ -119,6 +122,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     placement: { actions: ['read'], scope: 'all' }, // performance monitoring
     verification: { actions: ['read'], scope: 'all' },
     verification_correction: { actions: ['read', 'approve'], scope: 'all' },
+    credit_note: { actions: ['read'], scope: 'all' }, // sees them; creates centre logins, so does not approve money
     analytics: { actions: ['read'], scope: 'all' },
     audit_log: { actions: ['read'], scope: 'all' }, // ADMIN tier only (ADR-0012)
   },
@@ -136,6 +140,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     placement: { actions: ['read'], scope: 'all' },
     verification: { actions: ['read'], scope: 'all' },
     verification_correction: { actions: ['read'], scope: 'all' }, // oversight only: approving is an operational role's job
+    credit_note: { actions: ['read'], scope: 'all' }, // oversight only
     invoice: { actions: ['configure'], scope: 'all' },
     payout: { actions: ['configure'], scope: 'all' },
     territory: { actions: CRU, scope: 'all' },

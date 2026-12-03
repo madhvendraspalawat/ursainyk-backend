@@ -9,6 +9,7 @@ import {
   FakeClock,
   login,
   RUN,
+  seedApprovedCreditNote,
   seedBillablePlacement,
   seedIds,
   seedReversal,
@@ -120,10 +121,14 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
       data: { value },
     });
 
-  /** The person left after all: fact to LEFT, lines reversed. */
+  /**
+   * The person left after all: lines reversed, then the fact to LEFT. In
+   * that order: a fact cannot become LEFT while its head is still open.
+   */
   const credit = async (placementId: string, period: string) => {
+    const reversal = await seedReversal(placementId, period);
     await seedSupersedingFact(placementId, period, 'LEFT');
-    return seedReversal(placementId, period);
+    return reversal;
   };
 
   beforeAll(async () => {
@@ -374,7 +379,12 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
       kind:
         'INVOICE_LINE' | 'PAYOUT_LINE' | 'INVOICE_CREDIT' | 'PAYOUT_CLAWBACK',
       amountPaise: bigint,
-      opts: { cycle?: number; orgId?: string; centreId?: string } = {},
+      opts: {
+        cycle?: number;
+        orgId?: string;
+        centreId?: string;
+        creditNoteId?: string;
+      } = {},
     ) => {
       const invoiceSide = kind === 'INVOICE_LINE' || kind === 'INVOICE_CREDIT';
       return db().ledgerEntry.create({
@@ -388,6 +398,7 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
           centreId: invoiceSide ? null : (opts.centreId ?? centreId),
           placementId,
           idempotencyKey: key(),
+          ...(opts.creditNoteId && { creditNoteId: opts.creditNoteId }),
         },
       });
     };
@@ -432,25 +443,56 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
       expect(await lines(p, PERIOD)).toHaveLength(2);
     });
 
-    it('half a reversal: a credit without its clawback, or the reverse', async () => {
+    it('a reversal with no approved credit note behind it', async () => {
       const p = await billed();
-      const TOGETHER = /must be written together/;
       await expect(insert(p, 'INVOICE_CREDIT', -200000n)).rejects.toThrow(
-        TOGETHER,
-      );
-      await expect(insert(p, 'PAYOUT_CLAWBACK', -60000n)).rejects.toThrow(
-        TOGETHER,
+        /no matching approved credit note/,
       );
       expect(await lines(p, PERIOD)).toHaveLength(2);
+    });
+
+    it('half a reversal: a credit without its clawback, or the reverse', async () => {
+      const p = await billed();
+      const { creditNoteId } = await seedApprovedCreditNote(p, PERIOD);
+      const TOGETHER = /must be written together/;
+      await expect(
+        insert(p, 'INVOICE_CREDIT', -200000n, { creditNoteId }),
+      ).rejects.toThrow(TOGETHER);
+      await expect(
+        insert(p, 'PAYOUT_CLAWBACK', -60000n, { creditNoteId }),
+      ).rejects.toThrow(TOGETHER);
+      expect(await lines(p, PERIOD)).toHaveLength(2);
       // Both in one statement is the only way in.
-      await seedSupersedingFact(p, PERIOD, 'LEFT');
-      await seedReversal(p, PERIOD);
+      await db().ledgerEntry.createMany({
+        data: [
+          {
+            runId: randomUUID(),
+            period: PERIOD,
+            kind: 'INVOICE_CREDIT',
+            amountPaise: -200000n,
+            orgId,
+            placementId: p,
+            idempotencyKey: key(),
+            creditNoteId,
+          },
+          {
+            runId: randomUUID(),
+            period: PERIOD,
+            kind: 'PAYOUT_CLAWBACK',
+            amountPaise: -60000n,
+            centreId,
+            placementId: p,
+            idempotencyKey: key(),
+            creditNoteId,
+          },
+        ],
+      });
       expect(await lines(p, PERIOD)).toHaveLength(4);
     });
 
     it('reversing the same line twice', async () => {
       const p = await billed();
-      await credit(p, PERIOD);
+      const { creditNoteId } = await credit(p, PERIOD);
       await expect(
         db().ledgerEntry.createMany({
           data: [
@@ -462,6 +504,7 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
               orgId,
               placementId: p,
               idempotencyKey: key(),
+              creditNoteId,
             },
             {
               runId: randomUUID(),
@@ -471,6 +514,7 @@ describe('ledger: reversals and billing cycles (e2e)', () => {
               centreId,
               placementId: p,
               idempotencyKey: key(),
+              creditNoteId,
             },
           ],
         }),
