@@ -33,25 +33,61 @@ export class DecisionService {
     private readonly audit: AuditService,
   ) {}
 
-  async recordDecision(d: DecisionInput): Promise<string> {
+  /**
+   * The opaque key standing in for a subject in decision rows. Idempotent.
+   * Callers that record a decision inside their own transaction fetch this
+   * BEFORE opening it: a concurrent first-time upsert can hit a unique
+   * conflict, which inside a transaction would abort the whole thing.
+   */
+  async pseudonymFor(subjectType: string, subjectId: string): Promise<string> {
+    const where = { subjectType_subjectId: { subjectType, subjectId } };
+    const existing = await this.prisma.db.subjectPseudonym.findUnique({
+      where,
+    });
+    if (existing) return existing.key;
+    // Two requests about a subject seen for the first time can both get
+    // here. ON CONFLICT DO NOTHING lets the second one lose quietly and read
+    // the winner's row; an upsert would fail it with a unique violation.
+    await this.prisma.db.subjectPseudonym.createMany({
+      data: [{ subjectType, subjectId }],
+      skipDuplicates: true,
+    });
+    const pseudonym = await this.prisma.db.subjectPseudonym.findUniqueOrThrow({
+      where,
+    });
+    return pseudonym.key;
+  }
+
+  /**
+   * @param opts.tx         transaction client of the surrounding state change,
+   *                        so the decision commits or rolls back with it. The
+   *                        audit row inside takes the chain lock until commit:
+   *                        call this at the end of the transaction.
+   * @param opts.subjectKey pseudonym from `pseudonymFor`, required with `tx`.
+   */
+  async recordDecision(
+    d: DecisionInput,
+    opts: { tx?: Prisma.TransactionClient; subjectKey?: string } = {},
+  ): Promise<string> {
     const { subjectId, ...rest } = d;
-    const pseudonym = await this.prisma.db.subjectPseudonym.upsert({
-      where: {
-        subjectType_subjectId: { subjectType: d.subjectType, subjectId },
+    if (opts.tx && !opts.subjectKey)
+      throw new Error('recordDecision: subjectKey is required with tx');
+    const subjectKey =
+      opts.subjectKey ?? (await this.pseudonymFor(d.subjectType, subjectId));
+    const auditLogId = await this.audit.record(
+      {
+        actorType: d.actorId ? 'user' : 'service',
+        actorId: d.actorId,
+        action: `decision.${d.decisionType.toLowerCase()}`,
+        entity: d.subjectType,
+        entityId: subjectKey, // pseudonym, never the raw id — the chain is PII-free
+        data: { decisionType: d.decisionType },
       },
-      update: {},
-      create: { subjectType: d.subjectType, subjectId },
-    });
-    const auditLogId = await this.audit.record({
-      actorType: d.actorId ? 'user' : 'service',
-      actorId: d.actorId,
-      action: `decision.${d.decisionType.toLowerCase()}`,
-      entity: d.subjectType,
-      entityId: pseudonym.key, // pseudonym, never the raw id — the chain is PII-free
-      data: { decisionType: d.decisionType },
-    });
-    const event = await this.prisma.db.decisionEvent.create({
-      data: { ...rest, subjectKey: pseudonym.key, auditLogId },
+      opts.tx,
+    );
+    const client = opts.tx ?? this.prisma.db;
+    const event = await client.decisionEvent.create({
+      data: { ...rest, subjectKey, auditLogId },
     });
     return event.id;
   }

@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { withGlobalScope } from '@ursainyk/db';
+import { CURRENT_FACT, withGlobalScope } from '@ursainyk/db';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
@@ -81,7 +81,10 @@ export class CentresService {
           where: { centreId },
           _count: true,
         }),
-        tx.verification.count({ where: { placement: { centreId } } }),
+        // Person-months verified: a corrected month counts once.
+        tx.verification.count({
+          where: { placement: { centreId }, ...CURRENT_FACT },
+        }),
       ]);
       return { centre, candidates, placementsByStage, verifications };
     });

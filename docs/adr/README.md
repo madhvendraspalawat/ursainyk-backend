@@ -14,6 +14,10 @@ One file per decision, numbered, never edited after acceptance — supersede wit
 - [ADR-0010](./0010-transactional-outbox.md) — Transactional outbox for notifications and domain events
 - [ADR-0011](./0011-product-name-ursainyk.md) — Product name is Ursainyk
 - [ADR-0012](./0012-audit-chain-and-decision-capture.md) — Hash-chained audit, two-tier visibility, decision capture for AI training
+- [ADR-0013](./0013-billing-line-uniqueness.md) — One ledger line per placement, period and kind; billing runs are additive
+- [ADR-0014](./0014-placement-uniqueness.md) — One placement per candidate and requirement; creating one is create-or-get
+- [ADR-0015](./0015-verification-corrections.md) — Verification facts are corrected by superseding facts; upward corrections need approval
+- [ADR-0016](./0016-reversals-and-billing-cycles.md) — Billed lines are undone by reversal lines; months are billed in cycles; projections are net
 - [ADR-0017](./0017-runtime-configuration.md) — Configuration validated once at boot; strict (production) rules unless NODE_ENV is development or test
 - [ADR-0018](./0018-head-office-two-factor.md) — Two-factor for head-office roles: enrolment by emailed token, replacement needs the current code, Super Admin reset, lockout (supersedes the two-factor part of ADR-0004)
 - [ADR-0019](./0019-logs-request-ids-errors.md) — Redacted JSON logs, request ids, one error filter; invite tokens are created when the email is sent
