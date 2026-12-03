@@ -50,12 +50,23 @@ for (const e of ENDPOINTS) {
       ...(e.query ? queryParams(e.query) : []),
     ],
     responses: {
-      '200': {
+      [String(e.successStatus ?? 200)]: {
         description: e.responseDescription ?? 'Success',
         ...(e.response && {
           content: { 'application/json': { schema: toSchema(e.response) } },
         }),
       },
+      ...Object.fromEntries(
+        (e.alsoSuccess ?? []).map((a) => [
+          String(a.status),
+          {
+            description: a.description,
+            ...(e.response && {
+              content: { 'application/json': { schema: toSchema(e.response) } },
+            }),
+          },
+        ]),
+      ),
       '400': { description: 'Validation failed (zod issues in body)' },
       '401': { description: 'Missing/invalid token, or TOTP required' },
       '403': { description: 'Role lacks the required permission' },
@@ -75,7 +86,7 @@ const document = {
   openapi: '3.1.0',
   info: {
     title: 'Ursainyk API',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
       'Nabhahita Phase 1 — candidates, ESM centres, contractors, review gate, matching, verification, billing. ' +
       'Authorization is role-based (see x-required-permission per operation); scoping (territory/org/own) is enforced server-side.',

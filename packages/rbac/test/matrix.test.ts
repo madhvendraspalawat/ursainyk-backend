@@ -163,3 +163,48 @@ test('matrix hygiene: every role exists, grants use known resources/actions', ()
     }
   }
 });
+
+test('verification corrections: centre files, exactly Ops/Finance/ESM Manager approve (ADR-0015)', () => {
+  const approvers = ROLES.filter((r) => can([r], 'verification_correction', 'approve'));
+  assert.deepEqual([...approvers].sort(), ['ESM_MANAGER', 'FINANCE', 'OPS']);
+  const creators = ROLES.filter((r) => can([r], 'verification_correction', 'create'));
+  assert.deepEqual(creators, ['ESM_CENTRE']);
+  // A centre can file and see its own, never approve.
+  assert.equal(scopeOf(['ESM_CENTRE'], 'verification_correction', 'create'), 'territory');
+  assert.equal(scopeOf(['ESM_CENTRE'], 'verification_correction', 'read'), 'territory');
+  assert.equal(can(['ESM_CENTRE'], 'verification_correction', 'approve'), false);
+  // Approvers see everything; Super Admin oversees but does not approve.
+  for (const r of approvers) assert.equal(scopeOf([r], 'verification_correction', 'read'), 'all');
+  assert.equal(can(['SUPER_ADMIN'], 'verification_correction', 'read'), true);
+  assert.equal(can(['SUPER_ADMIN'], 'verification_correction', 'approve'), false);
+  // Nobody else touches corrections.
+  for (const r of ['CANDIDATE', 'CONTRACTOR', 'REVIEWER', 'SALES_BD'] as const) {
+    assert.equal(can([r], 'verification_correction', 'read'), false);
+    assert.equal(can([r], 'verification_correction', 'create'), false);
+  }
+  // A user holding a centre role and an approver role reads at the wider scope.
+  assert.equal(scopeOf(['ESM_CENTRE', 'FINANCE'], 'verification_correction', 'read'), 'all');
+});
+
+test('Ops can read verification facts, which it needs to approve corrections', () => {
+  assert.equal(scopeOf(['OPS'], 'verification', 'read'), 'all');
+  assert.equal(can(['OPS'], 'verification', 'create'), false);
+});
+
+test('credit notes: Finance issues, Finance or Ops approves, nobody outside head office sees them (ADR-0016)', () => {
+  const issuers = ROLES.filter((r) => can([r], 'credit_note', 'create'));
+  assert.deepEqual(issuers, ['FINANCE']);
+  const approvers = ROLES.filter((r) => can([r], 'credit_note', 'approve'));
+  assert.deepEqual([...approvers].sort(), ['FINANCE', 'OPS']);
+  const readers = ROLES.filter((r) => can([r], 'credit_note', 'read'));
+  assert.deepEqual([...readers].sort(), ['ESM_MANAGER', 'FINANCE', 'OPS', 'SUPER_ADMIN']);
+  for (const r of readers) assert.equal(scopeOf([r], 'credit_note', 'read'), 'all');
+  // ESM Manager can create centre logins, so it reads but does not approve money.
+  assert.equal(can(['ESM_MANAGER'], 'credit_note', 'approve'), false);
+  assert.equal(can(['SUPER_ADMIN'], 'credit_note', 'approve'), false);
+  // The parties to the money never see or touch a credit note.
+  for (const r of ['CANDIDATE', 'ESM_CENTRE', 'CONTRACTOR', 'REVIEWER', 'SALES_BD'] as const)
+    for (const a of ['create', 'read', 'approve'] as const)
+      assert.equal(can([r], 'credit_note', a), false, `${r} ${a}`);
+});
+
