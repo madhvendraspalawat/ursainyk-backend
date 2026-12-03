@@ -446,6 +446,8 @@ enum PlacementStage {
 }
 
 /// Territory-scoped by RLS like Candidate (policy in the migration).
+/// One placement per candidate and requirement (ADR-0014): a second request
+/// for the same pair continues the existing row, it never creates another.
 model Placement {
   id            String         @id @default(uuid(7))
   candidateId   String
@@ -463,7 +465,10 @@ model Placement {
   updatedAt     DateTime       @updatedAt
 
   verifications Verification[]
+  corrections   VerificationCorrection[]
+  creditNotes   CreditNote[]
 
+  @@unique([candidateId, requirementId])
   @@index([territoryId, stage])
   @@index([requirementId])
   @@index([candidateId])
@@ -478,20 +483,104 @@ enum VerificationOutcome {
 }
 
 /// Immutable: a block-mutation trigger (migration) rejects UPDATE/DELETE.
-/// Corrections are new facts, never edits. Drives invoices AND payouts.
+/// Corrections are new facts, never edits (ADR-0015): a correcting fact
+/// points at the one it supersedes and carries the next revision. The CURRENT
+/// fact for a placement and period is the one nothing supersedes; readers use
+/// CURRENT_FACT from @ursainyk/db. Drives invoices AND payouts.
 model Verification {
-  id            String              @id @default(uuid(7))
+  id            String                   @id @default(uuid(7))
   placementId   String
-  placement     Placement           @relation(fields: [placementId], references: [id])
+  placement     Placement                @relation(fields: [placementId], references: [id])
   /// 'YYYY-MM'
   period        String
   outcome       VerificationOutcome
   submittedById String
   notes         String?
-  createdAt     DateTime            @default(now())
+  createdAt     DateTime                 @default(now())
+  /// 1 for the original fact; each correcting fact is the previous + 1.
+  revision      Int                      @default(1)
+  /// The fact this one corrects. Unique: a fact is superseded at most once,
+  /// so the chain for a placement and period is linear.
+  supersedesId  String?                  @unique
+  supersedes    Verification?            @relation("VerificationSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy  Verification?            @relation("VerificationSupersedes")
+  /// The correction that produced this fact. Set exactly when supersedesId is
+  /// (CHECK in the migration); the insert guard requires it to be applied or
+  /// approved and to match this fact.
+  correctionId  String?                  @unique
+  correction    VerificationCorrection?  @relation("CorrectionFact", fields: [correctionId], references: [id], onDelete: Restrict)
+  /// Correction attempts aimed at this fact.
+  corrections   VerificationCorrection[] @relation("CorrectionTarget")
 
-  @@unique([placementId, period])
+  @@unique([placementId, period, revision])
   @@index([period, outcome])
+}
+
+// ── Corrections of verification facts (ADR-0015) ────────────────────────────
+
+/// Which way a correction moves money: DOWN = billable to LEFT, UP = LEFT to
+/// billable, NEUTRAL = ACTIVE to WON_BACK or back.
+enum CorrectionDirection {
+  DOWN
+  UP
+  NEUTRAL
+}
+
+enum CorrectionStatus {
+  APPLIED // DOWN or NEUTRAL, took effect at once
+  PENDING // UP, waiting for an approver
+  APPROVED // UP, approved: the superseding fact exists
+  REJECTED // UP, refused by an approver
+  BLOCKED_BILLED // DOWN on a billed person-month: needs a credit note (backlog)
+  CREDITED // a blocked request resolved by an approved credit note
+  DISMISSED // a blocked request closed without a credit
+}
+
+/// One row per correction attempt. Never deleted; a guard (migration) allows
+/// only PENDING → APPROVED/REJECTED with the decision fields, plus erasing the
+/// free text. A superseding Verification must point at an APPLIED or APPROVED
+/// row that matches it. No contractor id here on purpose: it is masked
+/// identity (ADR-0007); derive it through the placement for admin views.
+model VerificationCorrection {
+  id                   String              @id @default(uuid(7))
+  placementId          String
+  placement            Placement           @relation(fields: [placementId], references: [id])
+  /// 'YYYY-MM'
+  period               String
+  targetVerificationId String
+  target               Verification        @relation("CorrectionTarget", fields: [targetVerificationId], references: [id])
+  fromOutcome          VerificationOutcome
+  toOutcome            VerificationOutcome
+  direction            CorrectionDirection
+  status               CorrectionStatus
+  /// Fixed vocabulary (contracts). The only reason text allowed in audit rows.
+  reasonCode           String
+  /// Free text; may hold personal data, so it is erasable and never copied
+  /// into audit rows or outbox payloads.
+  reason               String?
+  /// The centre that would be paid: placement.centreId when filed.
+  centreId             String?
+  requestedById        String
+  idempotencyKey       String
+  /// 'pending:{placementId}:{period}' while PENDING, 'blocked:…' while
+  /// BLOCKED_BILLED, else null: one open request and one backlog item per
+  /// person-month.
+  openKey              String?             @unique
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionNote         String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  appliedFact          Verification?       @relation("CorrectionFact")
+  /// Set on the correction a credit note wrote when approved (status
+  /// APPLIED), and on a blocked request it resolved (status CREDITED).
+  creditNoteId         String?
+  creditNote           CreditNote?         @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
+
+  @@unique([requestedById, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([centreId, createdAt])
+  @@index([placementId, period])
 }
 
 // ── Ledger (ADR-0005: integer paise, append-only, idempotent) ───────────────
@@ -499,13 +588,20 @@ model Verification {
 enum LedgerKind {
   INVOICE_LINE
   PAYOUT_LINE
+  INVOICE_CREDIT // reverses an INVOICE_LINE of the same cycle (negative)
+  PAYOUT_CLAWBACK // reverses a PAYOUT_LINE of the same cycle (negative)
 }
 
 /// Append-only (trigger). Invoices/payouts are projections over these rows —
 /// derived numbers are recomputable, never hand-edited.
+/// One line per placement, period, kind and cycle (ADR-0013, ADR-0016): the
+/// database, not the caller's key, is what stops a month being billed twice.
+/// A billed line is undone by a reversal line of the same cycle, stored
+/// negative; billing again writes the next cycle. Guards in the migration
+/// keep at most one uncredited invoice line per placement and period.
 model LedgerEntry {
-  id             BigInt     @id @default(autoincrement())
-  at             DateTime   @default(now())
+  id             BigInt      @id @default(autoincrement())
+  at             DateTime    @default(now())
   runId          String
   /// 'YYYY-MM'
   period         String
@@ -514,11 +610,70 @@ model LedgerEntry {
   orgId          String?
   centreId       String?
   placementId    String
-  idempotencyKey String     @unique
+  /// 1 for the first bill; the bill after a credit is the previous + 1.
+  cycle          Int         @default(1)
+  /// The approved credit note a reversal line belongs to. Set exactly on
+  /// INVOICE_CREDIT and PAYOUT_CLAWBACK lines (CHECK in the migration).
+  creditNoteId   String?
+  creditNote     CreditNote? @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
+  idempotencyKey String      @unique
 
+  @@unique([placementId, period, kind, cycle])
+  @@unique([creditNoteId, kind])
   @@index([period, kind])
   @@index([orgId, period])
   @@index([centreId, period])
+}
+
+// ── Credit notes (ADR-0016) ─────────────────────────────────────────────────
+
+enum CreditNoteStatus {
+  PENDING // issued by Finance, waiting for a second person
+  APPROVED // reversal lines written, fact superseded with LEFT
+  REJECTED
+}
+
+/// Finance's request to reverse a billed person-month. Takes effect only on
+/// approval by a different user: then its reversal lines, a correction row
+/// and the superseding LEFT fact are written in one transaction. Never
+/// deleted; a guard (migration) allows only PENDING → APPROVED/REJECTED plus
+/// erasing the free text. Holds no contractor or centre id: those are read
+/// from the ledger lines it reverses.
+model CreditNote {
+  id                   String                   @id @default(uuid(7))
+  placementId          String
+  placement            Placement                @relation(fields: [placementId], references: [id])
+  /// 'YYYY-MM'
+  period               String
+  /// The billing cycle whose lines this note reverses.
+  cycle                Int
+  /// The lines as they stood when the note was issued; approval refuses if
+  /// they no longer match, so the approver approves what the issuer saw.
+  expectedInvoicePaise BigInt
+  /// Null when the cycle has no payout line (placement without a centre).
+  expectedPayoutPaise  BigInt?
+  status               CreditNoteStatus         @default(PENDING)
+  /// Fixed vocabulary (contracts). The only reason text allowed in audit rows.
+  reasonCode           String
+  /// Free text; may hold personal data, so it is erasable and never copied
+  /// into audit rows or outbox payloads.
+  reason               String?
+  issuedById           String
+  idempotencyKey       String
+  /// 'cn:{placementId}:{period}' while PENDING, else null: one open note per
+  /// person-month.
+  openKey              String?                  @unique
+  decidedById          String?
+  decidedAt            DateTime?
+  decisionNote         String?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+  lines                LedgerEntry[]
+  corrections          VerificationCorrection[]
+
+  @@unique([issuedById, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([placementId, period])
 }
 
 // ── Ops / Super Admin configuration ─────────────────────────────────────────

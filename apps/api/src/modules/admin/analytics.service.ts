@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { withGlobalScope } from '@ursainyk/db';
+import { CURRENT_FACT, withGlobalScope } from '@ursainyk/db';
+import { isReversal } from '@ursainyk/engine-billing';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /** Basic R1 dashboards: territory rollups over live tables. Money as paise strings. */
@@ -27,7 +28,7 @@ export class AnalyticsService {
         }),
         tx.verification.groupBy({
           by: ['outcome'],
-          where: { period },
+          where: { period, ...CURRENT_FACT }, // latest outcome per person-month
           _count: true,
         }),
         tx.placement.count({ where: { stage: 'JOINED' } }),
@@ -46,8 +47,13 @@ export class AnalyticsService {
           joinedHeads,
           thisPeriod: verificationsThisPeriod,
         },
+        // Per kind, as positive figures: charges as written, reversals
+        // (stored negative, ADR-0016) as the amount reversed.
         money: Object.fromEntries(
-          ledger.map((l) => [l.kind, (l._sum.amountPaise ?? 0n).toString()]),
+          ledger.map((l) => {
+            const sum = l._sum.amountPaise ?? 0n;
+            return [l.kind, (isReversal(l.kind) ? -sum : sum).toString()];
+          }),
         ),
       };
     });
