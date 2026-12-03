@@ -30,6 +30,7 @@
     "@nestjs/passport": "^11.0.5",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/throttler": "^6.5.0",
+    "@sentry/node": "^11.23.0",
     "@ursainyk/contracts": "workspace:^",
     "@ursainyk/db": "workspace:^",
     "@ursainyk/engine-billing": "workspace:^",

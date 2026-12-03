@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLogger, describeError, redact, redactValue } from '../src';
+import {
+  createLogger,
+  describeError,
+  redact,
+  redactValue,
+  scrubEvent,
+} from '../src';
 
 test('redact masks phone numbers in every form they are logged in', () => {
   assert.equal(redact('sent to +919876543210 ok'), 'sent to [phone…10] ok');
@@ -114,3 +120,78 @@ test('createLogger without json writes a readable line, still redacted', () => {
   log.warn('retry for a@b.in', { attempt: 2 });
   assert.equal(lines[0], '[worker] warn retry for [email@b.in] attempt=2');
 });
+
+test('scrubEvent removes everything about the caller and the machine', () => {
+  const event = scrubEvent({
+    message: 'failed for a@b.in',
+    user: { id: 'u1', ip_address: '10.0.0.1', email: 'a@b.in' },
+    request: { url: '/x?token=abc', headers: { authorization: 'Bearer x' }, data: '{}' },
+    breadcrumbs: [{ message: 'otp 123456' }],
+    extra: { body: { phone: '+919876543210' } },
+    server_name: 'ip-10-0-0-1',
+    modules: { express: '5' },
+    contexts: { runtime: { name: 'node' }, trace: { trace_id: 't' }, device: { arch: 'arm64' }, os: {} },
+    tags: {
+      requestId: 'req-12345678',
+      route: '/identity/users/:id',
+      queue: 'notifications',
+      phone: '+919876543210',
+      nested: { a: 1 },
+    },
+    exception: {
+      values: [
+        {
+          type: 'Error',
+          value: 'no user for +919876543210',
+          stacktrace: {
+            frames: [
+              {
+                filename: 'a.js',
+                function: 'f',
+                lineno: 3,
+                vars: { password: 'x' },
+                context_line: 'const password = "x"',
+                pre_context: ['a'],
+                post_context: ['b'],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  assert.deepEqual(event, {
+    message: 'failed for [email@b.in]',
+    contexts: { runtime: { name: 'node' }, trace: { trace_id: 't' } },
+    tags: {
+      requestId: 'req-12345678',
+      route: '/identity/users/:id',
+      queue: 'notifications',
+    },
+    exception: {
+      values: [
+        {
+          type: 'Error',
+          value: 'no user for [phone…10]',
+          stacktrace: { frames: [{ filename: 'a.js', function: 'f', lineno: 3 }] },
+        },
+      ],
+    },
+  });
+});
+
+test('scrubEvent withholds a database client message entirely', () => {
+  const event = scrubEvent({
+    exception: {
+      values: [
+        {
+          type: 'PrismaClientKnownRequestError',
+          value: 'Invalid `prisma.user.create()` invocation: { email: "a@b.in" }',
+        },
+      ],
+    },
+  });
+  assert.equal(event.exception.values[0].value, '[database error: message withheld]');
+  assert.doesNotMatch(JSON.stringify(event), /a@b\.in|invocation/);
+});
+

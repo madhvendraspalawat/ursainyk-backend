@@ -47,8 +47,19 @@ export interface S3Env {
   secretAccessKey?: string;
 }
 
+/**
+ * Error reporting (ADR-0020). Null when SENTRY_DSN is unset: the SDK is then
+ * never initialised, in any environment.
+ */
+export interface SentryEnv {
+  dsn: string;
+  environment: string;
+  release: string | null;
+}
+
 export interface ApiEnv {
   strict: boolean;
+  sentry: SentryEnv | null;
   port: number;
   databaseUrl: string;
   jwtAccessSecret: string;
@@ -78,6 +89,7 @@ export interface ApiEnv {
 
 export interface WorkerEnv {
   strict: boolean;
+  sentry: SentryEnv | null;
   databaseUrl: string;
   redisUrl: string;
   s3: S3Env;
@@ -295,6 +307,7 @@ export function loadApiEnv(env: RawEnv): ApiEnv {
 
   const value: ApiEnv = {
     strict: c.strict,
+    sentry: sentryEnv(c),
     port: c.int('PORT', 3000, 1, 65535),
     databaseUrl: databaseUrl(c),
     jwtAccessSecret,
@@ -315,6 +328,19 @@ export function loadApiEnv(env: RawEnv): ApiEnv {
   return c.done('api', value);
 }
 
+/** Optional everywhere. When set it must be an https DSN. */
+function sentryEnv(c: Check): SentryEnv | null {
+  const dsn = c.get('SENTRY_DSN');
+  if (dsn === undefined) return null;
+  c.url('SENTRY_DSN', dsn, ['https:']);
+  return {
+    dsn,
+    environment:
+      c.get('SENTRY_ENVIRONMENT') ?? (c.strict ? 'production' : 'development'),
+    release: c.get('SENTRY_RELEASE') ?? null,
+  };
+}
+
 /** Portal origin, without a trailing slash. Required and https in strict mode. */
 function portalBaseUrl(c: Check): string | null {
   const value = c.requiredOrNull('PORTAL_BASE_URL');
@@ -331,6 +357,7 @@ export function loadWorkerEnv(env: RawEnv): WorkerEnv {
 
   const value: WorkerEnv = {
     strict: c.strict,
+    sentry: sentryEnv(c),
     databaseUrl: databaseUrl(c),
     redisUrl,
     s3: s3Env(c),

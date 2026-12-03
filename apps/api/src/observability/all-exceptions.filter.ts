@@ -1,9 +1,11 @@
 import { ArgumentsHost, Catch, HttpException, Logger } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { describeError } from '@ursainyk/log';
 import { errorBody, isClientHttpError, prismaCode } from './error-response';
+import { routePattern } from './http-logging';
 import { currentRequestFields } from './request-context';
+import { reportError } from './sentry';
 
 /**
  * The one exception filter (ADR-0019). Registered once, in configureApp.
@@ -25,13 +27,22 @@ export class AllExceptionsFilter extends BaseExceptionFilter {
     )
       return super.catch(exception, host);
 
-    const { requestId } = currentRequestFields();
+    const { requestId, userId } = currentRequestFields();
     const body = errorBody(exception, requestId);
-    if (body.statusCode >= 500)
+    if (body.statusCode >= 500) {
       this.logger.error({
         message: 'unhandled error',
         ...describeError(exception),
       });
+      // Only these are reported: a 4xx is the caller's mistake, not ours.
+      const req = host.switchToHttp().getRequest<Request>();
+      reportError(exception, {
+        requestId,
+        userId,
+        method: req.method,
+        route: routePattern(req),
+      });
+    }
     host
       .switchToHttp()
       .getResponse<Response>()
