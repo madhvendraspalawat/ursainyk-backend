@@ -1,24 +1,29 @@
 import {
+  Inject,
   Injectable,
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 import { OtpSender } from './otp.sender';
 
 /**
  * MSG91 Flow API sender (ADR-0004). Sends OUR generated code via an approved
  * DLT template with a `##code##` variable. Selected by the OtpSender factory
- * when MSG91_AUTH_KEY + MSG91_TEMPLATE_ID are set; DevConsoleOtpSender otherwise.
+ * whenever MSG91 is configured, which production requires (ADR-0017).
  */
 @Injectable()
 export class Msg91OtpSender extends OtpSender {
   private readonly logger = new Logger('Msg91OtpSender');
 
+  constructor(@Inject(APP_ENV) private readonly env: ApiEnv) {
+    super();
+  }
+
   async send(phone: string, code: string): Promise<void> {
-    const authkey = process.env.MSG91_AUTH_KEY;
-    const templateId = process.env.MSG91_TEMPLATE_ID;
-    if (!authkey || !templateId)
+    if (!this.env.msg91)
       throw new ServiceUnavailableException('MSG91 not configured');
+    const { authKey: authkey, templateId } = this.env.msg91;
 
     const res = await fetch('https://control.msg91.com/api/v5/flow', {
       method: 'POST',
@@ -38,11 +43,14 @@ export class Msg91OtpSender extends OtpSender {
   }
 }
 
+/**
+ * MSG91 whenever it is configured. In strict mode it always is: startup
+ * fails otherwise, so the console sender is never chosen in production.
+ */
 export function otpSenderFactory(
+  env: ApiEnv,
   dev: OtpSender,
   msg91: Msg91OtpSender,
 ): OtpSender {
-  return process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID
-    ? msg91
-    : dev;
+  return env.msg91 ? msg91 : dev;
 }

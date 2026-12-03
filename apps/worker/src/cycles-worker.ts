@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { Queue, Worker } from 'bullmq';
 import type IORedis from 'ioredis';
 import type { Db } from '@ursainyk/db';
+import type { WorkerEnv } from '@ursainyk/env';
 
 export const CYCLES_QUEUE = 'cycles';
 
@@ -37,14 +38,14 @@ export async function scheduleCycles(connection: IORedis): Promise<Queue> {
   return queue;
 }
 
-export function startCyclesWorker(connection: IORedis, db: Db): Worker {
+export function startCyclesWorker(connection: IORedis, db: Db, env: WorkerEnv): Worker {
   return new Worker(
     CYCLES_QUEUE,
     async () => {
       const period = currentPeriod();
       await verificationReminders(db, period);
       await winbackDigest(db, previousPeriod(period));
-      await chainCheck(db);
+      await chainCheck(db, env);
     },
     { connection, concurrency: 1 },
   );
@@ -84,7 +85,7 @@ async function winbackDigest(db: Db, period: string): Promise<void> {
   }
 }
 
-async function chainCheck(db: Db): Promise<void> {
+async function chainCheck(db: Db, env: WorkerEnv): Promise<void> {
   const [row] = await db.$queryRaw<{ broken: bigint | null }[]>`SELECT audit_chain_verify() AS broken`;
   const intact = row.broken === null;
   await db.outbox.create({
@@ -93,15 +94,19 @@ async function chainCheck(db: Db): Promise<void> {
       payload: { intact, firstBrokenId: row.broken?.toString() ?? null },
     },
   });
-  if (!intact && process.env.SECURITY_ALERT_EMAIL) {
+  // Production requires the alert address and SMTP credentials (ADR-0017):
+  // this alarm must be able to send. STARTTLS is negotiated when offered.
+  if (!intact && env.securityAlertEmail) {
     const transport = nodemailer.createTransport({
-      host: process.env.SMTP_HOST ?? 'localhost',
-      port: Number(process.env.SMTP_PORT ?? 1025),
-      secure: false,
+      host: env.smtp.host,
+      port: env.smtp.port,
+      secure: env.smtp.port === 465,
+      ...(env.smtp.user &&
+        env.smtp.pass && { auth: { user: env.smtp.user, pass: env.smtp.pass } }),
     });
     await transport.sendMail({
-      from: process.env.SMTP_FROM ?? 'no-reply@ursainyk.local',
-      to: process.env.SECURITY_ALERT_EMAIL,
+      from: env.smtp.from,
+      to: env.securityAlertEmail,
       subject: '[SECURITY] audit chain verification FAILED',
       text: `audit_chain_verify() reports the chain broken at row id ${row.broken}. Investigate immediately — history may have been tampered with.`,
     });

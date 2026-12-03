@@ -1,16 +1,15 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
 import { createPrismaClient, type Db } from '@ursainyk/db';
+import { APP_ENV, type ApiEnv } from '../env/env.module';
 
 @Injectable()
 export class PrismaService implements OnModuleDestroy {
   readonly db: Db;
 
-  constructor() {
-    // Dev fallback matches docker-compose; real environments set DATABASE_URL.
-    this.db = createPrismaClient(
-      process.env.DATABASE_URL ??
-        'postgresql://nabhahita:nabhahita@localhost:5432/nabhahita',
-    );
+  constructor(@Inject(APP_ENV) env: ApiEnv) {
+    // Validated at boot (ADR-0017): required in production, the
+    // docker-compose database in development.
+    this.db = createPrismaClient(env.databaseUrl);
   }
 
   async onModuleDestroy() {

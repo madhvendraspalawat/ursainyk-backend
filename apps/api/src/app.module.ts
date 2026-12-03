@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { APP_ENV, EnvModule, type ApiEnv } from './env/env.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { IdentityModule } from './modules/identity/identity.module';
 import { CandidatesModule } from './modules/candidates/candidates.module';
@@ -28,11 +29,16 @@ import { AdminModule } from './modules/admin/admin.module';
 @Module({
   imports: [
     // Per-IP rate limiting; tight per-route overrides via @Throttle on auth endpoints.
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60_000, limit: 20 }],
-      // e2e suites hammer auth endpoints by design; prod never sets this.
-      skipIf: () => process.env.THROTTLE_DISABLED === '1',
+    ThrottlerModule.forRootAsync({
+      inject: [APP_ENV],
+      useFactory: (env: ApiEnv) => ({
+        throttlers: [{ ttl: 60_000, limit: 20 }],
+        // e2e suites hammer auth endpoints by design. A development switch:
+        // production refuses to start with it set (ADR-0017).
+        skipIf: () => env.throttleDisabled,
+      }),
     }),
+    EnvModule,
     PrismaModule,
     IdentityModule,
     CandidatesModule,

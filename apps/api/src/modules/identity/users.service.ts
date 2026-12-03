@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -10,6 +11,7 @@ import type { CreateUser } from '@ursainyk/contracts';
 import type { Role } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TokenService } from './token.service';
 import type { AuthUser } from './auth-user';
@@ -29,6 +31,7 @@ export class UsersService {
     private readonly tokens: TokenService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    @Inject(APP_ENV) private readonly env: ApiEnv,
   ) {}
 
   /**
@@ -37,9 +40,9 @@ export class UsersService {
    * Fallback (no SMTP / no email): temp password returned once, as before.
    */
   private inviteEnabled(): boolean {
-    return (
-      process.env.SMTP_DISABLED !== '1' && Boolean(process.env.PORTAL_BASE_URL)
-    );
+    // Always true in production: the portal URL is required there and
+    // SMTP_DISABLED is refused, so a password never travels in a response.
+    return !this.env.smtpDisabled && this.env.portalBaseUrl !== null;
   }
 
   private async issueSetPasswordLink(userId: string): Promise<void> {
@@ -53,7 +56,7 @@ export class UsersService {
     });
     await this.outbox.emit('user.invited', {
       userId,
-      link: `${process.env.PORTAL_BASE_URL}/set-password?token=${token}`,
+      link: `${this.env.portalBaseUrl}/set-password?token=${token}`,
     });
   }
 

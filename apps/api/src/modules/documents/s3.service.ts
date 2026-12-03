@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import {
   CreateBucketCommand,
   GetObjectCommand,
@@ -8,26 +8,35 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { s3ClientOptions } from '@ursainyk/env';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 
 const PRESIGN_TTL_SECONDS = 600;
 
-/** S3-compatible storage (MinIO locally, S3 ap-south-1 in prod). Signed URLs only. */
+/**
+ * Document storage: AWS S3 in production, MinIO locally. Signed URLs only.
+ * In production the client is given a region and nothing else, so the AWS
+ * SDK takes its credentials from the task role (ADR-0017).
+ */
 @Injectable()
 export class S3Service implements OnModuleInit {
   private readonly logger = new Logger('S3Service');
-  readonly bucket = process.env.S3_BUCKET ?? 'nabhahita-documents';
-  private readonly client = new S3Client({
-    endpoint: process.env.S3_ENDPOINT ?? 'http://localhost:9000',
-    region: process.env.S3_REGION ?? 'ap-south-1',
-    forcePathStyle: true, // MinIO
-    credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? 'minio',
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? 'minio12345',
-    },
-  });
+  readonly bucket: string;
+  private readonly client: S3Client;
+  private readonly strict: boolean;
 
-  /** Dev convenience: MinIO starts empty. Prod buckets are provisioned, not created here. */
+  constructor(@Inject(APP_ENV) env: ApiEnv) {
+    this.bucket = env.s3.bucket;
+    this.client = new S3Client(s3ClientOptions(env.s3));
+    this.strict = env.strict;
+  }
+
+  /**
+   * Development convenience: MinIO starts empty, so create the bucket.
+   * Production buckets are provisioned by infrastructure, never from here.
+   */
   async onModuleInit() {
+    if (this.strict) return;
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
     } catch {
