@@ -490,6 +490,8 @@ enum LedgerKind {
 
 /// Append-only (trigger). Invoices/payouts are projections over these rows —
 /// derived numbers are recomputable, never hand-edited.
+/// One line per placement, period and kind (ADR-0013): the database, not the
+/// caller's key, is what stops a month being billed twice.
 model LedgerEntry {
   id             BigInt     @id @default(autoincrement())
   at             DateTime   @default(now())
@@ -503,6 +505,7 @@ model LedgerEntry {
   placementId    String
   idempotencyKey String     @unique
 
+  @@unique([placementId, period, kind])
   @@index([period, kind])
   @@index([orgId, period])
   @@index([centreId, period])
