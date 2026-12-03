@@ -42,14 +42,23 @@ describe('scoping & masking (e2e)', () => {
   });
 
   it('masks employer identity in the ESM feed — not even the org uuid leaks', async () => {
-    const feed = await request(http)
-      .get('/requirements')
-      .set('authorization', `Bearer ${esm}`)
-      .expect(200);
-    expect(JSON.stringify(feed.body)).not.toContain('orgId');
-    const mine = feed.body.items.find(
-      (r: { id: string }) => r.id === requirementId,
-    );
+    // Other suites seed requirements into the same territory, so walk the
+    // feed rather than assume ours is on the first page.
+    let mine: { id: string } | undefined;
+    let cursor: string | null = null;
+    do {
+      const feed = await request(http)
+        .get(`/requirements?limit=100${cursor ? `&cursor=${cursor}` : ''}`)
+        .set('authorization', `Bearer ${esm}`)
+        .expect(200);
+      expect(JSON.stringify(feed.body)).not.toContain('orgId');
+      const page = feed.body as {
+        items: { id: string }[];
+        nextCursor: string | null;
+      };
+      mine ??= page.items.find((r) => r.id === requirementId);
+      cursor = page.nextCursor;
+    } while (!mine && cursor);
     expect(mine).toBeDefined();
     // Contractor's own view DOES carry the org.
     const own = await request(http)

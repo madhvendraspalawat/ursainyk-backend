@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { withGlobalScope } from '@ursainyk/db';
+import { CURRENT_FACT, withGlobalScope } from '@ursainyk/db';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /** Basic R1 dashboards: territory rollups over live tables. Money as paise strings. */
@@ -27,7 +27,7 @@ export class AnalyticsService {
         }),
         tx.verification.groupBy({
           by: ['outcome'],
-          where: { period },
+          where: { period, ...CURRENT_FACT }, // latest outcome per person-month
           _count: true,
         }),
         tx.placement.count({ where: { stage: 'JOINED' } }),

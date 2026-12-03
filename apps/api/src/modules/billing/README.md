@@ -8,3 +8,4 @@ Invoice runs from verification results via @ursainyk/engine-billing; ledger (app
 - Ledger lines, the `billing.run_completed` outbox event and the `billing.run` audit row are written in one transaction.
 - Response: `linesWritten` / `linesSkipped`, `writtenTotals` (this run) and `periodLedgerTotals` (the month so far). `totals` is deprecated.
 - A run is refused (400) unless the period has ended in India time: the month in progress and future months cannot be billed.
+- A run bills current facts only (ADR-0015) and holds the exclusive period lock from before it reads them, so a correction and a run for the same month never interleave.
