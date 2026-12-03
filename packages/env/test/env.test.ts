@@ -79,6 +79,18 @@ test('api: a complete production environment loads', () => {
   ]);
   assert.deepEqual(env.s3, { bucket: 'ursainyk-documents', region: 'ap-south-1' });
   assert.deepEqual(env.msg91, { authKey: 'authkey', templateId: 'template' });
+  assert.deepEqual(env.otpAllowedPrefixes, ['+91']); // India only unless configured
+  assert.equal(env.otpHourlyCeiling, 500);
+});
+
+test('api: sign-in code destinations are configurable but never open in production', () => {
+  assert.deepEqual(
+    loadApiEnv({ ...API_PROD, OTP_ALLOWED_PREFIXES: '+91, +971' }).otpAllowedPrefixes,
+    ['+91', '+971'],
+  );
+  assert.equal(problems(loadApiEnv, { ...API_PROD, OTP_ALLOWED_PREFIXES: '91' }).length, 1);
+  assert.equal(problems(loadApiEnv, { ...API_PROD, OTP_ALLOWED_PREFIXES: ' , ' }).length, 1);
+  assert.deepEqual(loadApiEnv({ NODE_ENV: 'development' }).otpAllowedPrefixes, []); // any, locally
 });
 
 test('api: with nothing set at all it refuses, naming every missing variable', () => {

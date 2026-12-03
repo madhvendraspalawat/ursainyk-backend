@@ -4,24 +4,38 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { createPrismaClient, type Db } from '@ursainyk/db';
+import { loadApiEnv, type ApiEnv } from '@ursainyk/env';
 import { AppModule } from '../src/app.module';
-import { ZodExceptionFilter } from '../src/zod-exception.filter';
+import { configureApp } from '../src/bootstrap';
+import { APP_ENV } from '../src/env/env.module';
 
 /**
- * Boots the real AppModule against the isolated e2e database (globalSetup).
- * The throttler is bypassed — e2e suites hammer auth endpoints far past the
- * production 5/min limit by design.
+ * Boots the real AppModule against the isolated e2e database (globalSetup),
+ * configured exactly as main.ts configures it. The throttler is bypassed by
+ * default: e2e suites hammer auth endpoints far past the production limits
+ * by design. Pass `env` to change any setting for one suite, for example
+ * `{ throttleDisabled: false }` to test the limiter itself.
  */
-export async function createApp(): Promise<INestApplication<App>> {
+export async function createApp(
+  opts: { env?: Partial<ApiEnv> } = {},
+): Promise<INestApplication<App>> {
   process.env.DATABASE_URL = process.env.E2E_DATABASE_URL;
   process.env.PORTAL_BASE_URL = 'http://portal.e2e.local';
   process.env.THROTTLE_DISABLED = '1';
-  const moduleFixture = await Test.createTestingModule({
-    imports: [AppModule],
-  }).compile();
+  const builder = Test.createTestingModule({ imports: [AppModule] });
+  if (opts.env)
+    builder.overrideProvider(APP_ENV).useFactory({
+      factory: () => ({ ...loadApiEnv(process.env), ...opts.env }),
+    });
+  const moduleFixture = await builder.compile();
   const app: INestApplication<App> = moduleFixture.createNestApplication();
-  app.useGlobalFilters(new ZodExceptionFilter());
-  await app.init();
+  configureApp(app);
+  // Listen once, on IPv4 loopback explicitly. Left to itself supertest
+  // opens the server per request on a random port on ALL interfaces, and
+  // then connects to 127.0.0.1: if another local program already listens on
+  // 127.0.0.1 at that port, it answers instead of this app (seen as stray
+  // 401/404s). Binding to 127.0.0.1 makes the kernel pick a port free there.
+  await app.listen(0, '127.0.0.1');
   return app;
 }
 

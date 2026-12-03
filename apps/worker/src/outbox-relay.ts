@@ -30,7 +30,12 @@ export class OutboxRelay {
 
   start(): void {
     this.timer = setInterval(() => {
-      void this.tick();
+      // A failed poll (database or Redis briefly away) must not become an
+      // unhandled rejection, which would kill the worker. Log and try again
+      // on the next tick; unrelayed rows are still in the outbox.
+      this.tick().catch((e: unknown) => {
+        console.error(`outbox relay tick failed: ${String(e).slice(0, 200)}`);
+      });
     }, POLL_MS);
   }
 
