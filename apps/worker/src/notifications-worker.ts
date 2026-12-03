@@ -1,7 +1,9 @@
 import { Worker, type Job } from 'bullmq';
 import type IORedis from 'ioredis';
-import type { Db } from '@ursainyk/db';
+import { mintSetPasswordToken, setPasswordLink, type Db } from '@ursainyk/db';
+import type { WorkerEnv } from '@ursainyk/env';
 import { allSenders, type ChannelSender, type Rendered } from './channels';
+import { log } from './log';
 import { NOTIFICATIONS_QUEUE } from './outbox-relay';
 
 export interface OutboxJob {
@@ -16,18 +18,23 @@ const FALLBACK_LOCALE = 'en';
  * Notification fan-out (ADR-0010): resolve the recipient for the event,
  * render the DB-stored multilingual template (highest active version for the
  * recipient's locale, falling back to English), send on every configured
- * channel. Unconfigured channels log a structured line instead — the pipeline
- * is always exercisable. Handlers stay idempotent under at-least-once.
+ * channel. Unconfigured channels log a line instead (never the message
+ * body: it can hold a name, a score or a link) so the pipeline is always
+ * exercisable. Handlers stay idempotent under at-least-once.
  */
-export function startNotificationsWorker(connection: IORedis, db: Db): Worker<OutboxJob> {
+export function startNotificationsWorker(
+  connection: IORedis,
+  db: Db,
+  env: Pick<WorkerEnv, 'portalBaseUrl'>,
+): Worker<OutboxJob> {
   const senders = allSenders();
 
   return new Worker<OutboxJob>(
     NOTIFICATIONS_QUEUE,
     async (job: Job<OutboxJob>) => {
-      const recipients = await resolveRecipients(db, job.data);
+      const recipients = await resolveRecipients(db, job.data, env);
       if (recipients.length === 0) {
-        console.log(`[notifications] event=${job.data.eventType} outboxId=${job.data.outboxId} (no end-user recipient)`);
+        log.info('notification has no recipient', { event: job.data.eventType, outboxId: job.data.outboxId });
         return;
       }
       for (const recipient of recipients)
@@ -37,11 +44,11 @@ export function startNotificationsWorker(connection: IORedis, db: Db): Worker<Ou
         const rendered = await renderTemplate(db, job.data.eventType, sender.channel, recipient.locale, recipient.vars);
         if (!rendered) continue; // no template for this key/channel — deliberate silence
         if (!sender.configured()) {
-          console.log(`[notifications] ${sender.channel} (unconfigured) to=${mask(to)} event=${job.data.eventType}: ${rendered.body.slice(0, 80)}`);
+          log.info('notification not sent: channel is not configured', { channel: sender.channel, to: mask(to), event: job.data.eventType });
           continue;
         }
         await sender.send(to, rendered);
-        console.log(`[notifications] ${sender.channel} sent to=${mask(to)} event=${job.data.eventType}`);
+        log.info('notification sent', { channel: sender.channel, to: mask(to), event: job.data.eventType });
       }
     },
     { connection, concurrency: 10 },
@@ -56,7 +63,11 @@ interface Recipient {
 }
 
 /** Event → recipients. Events without any (billing, documents) return []. */
-async function resolveRecipients(db: Db, job: OutboxJob): Promise<Recipient[]> {
+async function resolveRecipients(
+  db: Db,
+  job: OutboxJob,
+  env: Pick<WorkerEnv, 'portalBaseUrl'>,
+): Promise<Recipient[]> {
   // Centre-targeted operational digests → every portal member of the centre.
   if (['verification.reminder', 'retention.winback'].includes(job.eventType)) {
     const p = job.payload as {
@@ -84,15 +95,29 @@ async function resolveRecipients(db: Db, job: OutboxJob): Promise<Recipient[]> {
       }));
   }
   if (job.eventType === 'user.invited') {
-    const p = job.payload as { userId: string; link: string };
+    const p = job.payload as { userId: string };
     const user = await db.user.findUnique({ where: { id: p.userId } });
     if (!user?.email) return [];
+    if (!env.portalBaseUrl) {
+      // Development without a portal address: there is nowhere to link to.
+      log.warn('set-password email not sent: PORTAL_BASE_URL is not set', {
+        outboxId: job.outboxId,
+      });
+      return [];
+    }
+    // The token is created here, at send time, and goes only into the
+    // email (ADR-0019): the event and the job carry the user id alone. A
+    // retried job issues a fresh token and retires the previous one.
+    const link = setPasswordLink(
+      env.portalBaseUrl,
+      await mintSetPasswordToken(db, user.id),
+    );
     return [
       {
         phone: null, // credentials links go over email only
         email: user.email,
         locale: user.locale,
-        vars: { name: user.name, link: p.link },
+        vars: { name: user.name, link },
       },
     ];
   }

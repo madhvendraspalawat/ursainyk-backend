@@ -9,6 +9,7 @@ import { NOTIFICATIONS_QUEUE, OutboxRelay, PARSER_QUEUE } from './outbox-relay';
 import { startParserWorker } from './parser-worker';
 import { scheduleCycles, startCyclesWorker } from './cycles-worker';
 import { startNotificationsWorker } from './notifications-worker';
+import { log } from './log';
 import { createRedis as newRedis } from './redis';
 
 /** Below the orchestrator's kill timeout, so the worker exits on its own terms. */
@@ -25,13 +26,39 @@ async function main() {
   const notificationsQueue = new Queue(NOTIFICATIONS_QUEUE, { connection: queueConnection });
   const parserQueue = new Queue(PARSER_QUEUE, { connection: queueConnection });
   const relay = new OutboxRelay(db, { notifications: notificationsQueue, parser: parserQueue });
-  const notifications = startNotificationsWorker(workerConnection, db);
+  const notifications = startNotificationsWorker(workerConnection, db, env);
   const parserWorker = startParserWorker(createRedis(), db, env);
   const cyclesQueue = await scheduleCycles(createRedis());
   const cyclesWorker = startCyclesWorker(createRedis(), db, env);
 
+  // A job that fails, and a worker that loses its connection, must leave a
+  // line: without these listeners BullMQ records the failure in Redis and
+  // nothing reaches the logs. Only the job's identity is logged, never its
+  // payload.
+  for (const [queue, worker] of Object.entries({
+    notifications,
+    parser: parserWorker,
+    cycles: cyclesWorker,
+  })) {
+    worker.on('failed', (job, error) => {
+      log.error('job failed', {
+        queue,
+        jobId: job?.id,
+        jobName: job?.name,
+        attempt: job?.attemptsMade,
+        attempts: job?.opts.attempts,
+        error,
+      });
+    });
+    worker.on('error', (error) => {
+      log.error('worker error', { queue, error });
+    });
+  }
+
   relay.start();
-  console.log('ursainyk-worker: outbox relay + notifications + parser workers running');
+  log.info('worker started', {
+    queues: ['notifications', 'parser', 'cycles'],
+  });
 
   // SIGTERM from the orchestrator: finish what is in flight, then exit.
   // Once only (a second signal must not start a second teardown), with a
@@ -41,9 +68,9 @@ async function main() {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`ursainyk-worker: ${signal} received, shutting down`);
+    log.info('shutting down', { signal });
     const deadline = setTimeout(() => {
-      console.error('ursainyk-worker: shutdown deadline exceeded, exiting');
+      log.error('shutdown deadline exceeded, exiting');
       process.exit(1);
     }, SHUTDOWN_DEADLINE_MS);
     deadline.unref();
@@ -61,7 +88,7 @@ async function main() {
     })().then(
       () => process.exit(0),
       (e: unknown) => {
-        console.error(`ursainyk-worker: shutdown failed: ${String(e).slice(0, 200)}`);
+        log.error('shutdown failed', { error: e });
         process.exit(1);
       },
     );
@@ -70,8 +97,23 @@ async function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
+// A promise nobody awaited has failed, or something threw outside any
+// handler: the process state is unknown. Say so in the log, then exit and
+// let the orchestrator start a clean one. Jobs in flight are retried.
+process.on('unhandledRejection', (reason) => {
+  log.error('unhandled rejection, exiting', { error: reason });
+  process.exit(1);
+});
+process.on('uncaughtException', (error) => {
+  log.error('uncaught exception, exiting', { error });
+  process.exit(1);
+});
+
 main().catch((e: unknown) => {
   // EnvError text names variables only, never values.
-  console.error(e instanceof EnvError ? e.message : e);
+  // Plain text on purpose: this is the one line an operator reads when a
+  // deploy will not start.
+  if (e instanceof EnvError) console.error(e.message);
+  else log.error('worker failed to start', { error: e });
   process.exit(1);
 });

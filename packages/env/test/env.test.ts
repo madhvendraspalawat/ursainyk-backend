@@ -38,6 +38,7 @@ const WORKER_PROD: RawEnv = {
   MSG91_AUTH_KEY: 'authkey',
   MSG91_NOTIFY_TEMPLATE_ID: 'template',
   SECURITY_ALERT_EMAIL: 'security@example.in',
+  PORTAL_BASE_URL: 'https://portal.example.in/',
   GEMINI_API_KEY: 'key',
 };
 
@@ -218,6 +219,8 @@ test('worker: a complete production environment loads; each variable is required
   assert.equal(env.strict, true);
   assert.equal(env.smtp.port, 587);
   assert.equal(env.smtp.user, 'smtp-user');
+  // The worker builds the emailed set-password link from this.
+  assert.equal(env.portalBaseUrl, 'https://portal.example.in');
   for (const name of [
     'DATABASE_URL',
     'REDIS_URL',
@@ -230,6 +233,7 @@ test('worker: a complete production environment loads; each variable is required
     'MSG91_AUTH_KEY',
     'MSG91_NOTIFY_TEMPLATE_ID',
     'SECURITY_ALERT_EMAIL',
+    'PORTAL_BASE_URL',
     'GEMINI_API_KEY',
   ])
     assert.deepEqual(problems(loadWorkerEnv, without(WORKER_PROD, name)), [

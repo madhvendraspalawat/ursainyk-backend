@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
 import type { Db } from '@ursainyk/db';
+import { log } from './log';
 
 export const NOTIFICATIONS_QUEUE = 'notifications';
 export const PARSER_QUEUE = 'parser';
@@ -34,7 +35,7 @@ export class OutboxRelay {
       // unhandled rejection, which would kill the worker. Log and try again
       // on the next tick; unrelayed rows are still in the outbox.
       this.tick().catch((e: unknown) => {
-        console.error(`outbox relay tick failed: ${String(e).slice(0, 200)}`);
+        log.error('outbox relay tick failed', { error: e });
       });
     }, POLL_MS);
   }

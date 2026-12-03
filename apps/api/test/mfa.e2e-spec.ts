@@ -9,6 +9,7 @@ import {
   RUN,
   seedIds,
   teardown,
+  emailedSetPasswordToken,
 } from './helpers';
 import { codeFor, seedUser, wrongCodeFor } from './seed-users';
 
@@ -38,17 +39,8 @@ describe('head-office two-factor, enforced (e2e)', () => {
   const refresh = (refreshToken: string) =>
     request(http).post('/auth/refresh').send({ refreshToken });
 
-  /** The token in the most recent set-password link emailed to a user. */
-  const setPasswordToken = async (userId: string): Promise<string> => {
-    const row = await db().outbox.findFirstOrThrow({
-      where: {
-        eventType: 'user.invited',
-        payload: { path: ['userId'], equals: userId },
-      },
-      orderBy: { at: 'desc' },
-    });
-    return (row.payload as { link: string }).link.split('token=')[1];
-  };
+  /** The token in the set-password email a user would receive. */
+  const setPasswordToken = emailedSetPasswordToken;
 
   const setPassword = (token: string, newPassword: string) =>
     request(http).post('/auth/password/set').send({ token, newPassword });

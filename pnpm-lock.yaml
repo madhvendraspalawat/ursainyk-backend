@@ -53,6 +53,9 @@ importers:
       '@ursainyk/env':
         specifier: workspace:^
         version: link:../../packages/env
+      '@ursainyk/log':
+        specifier: workspace:^
+        version: link:../../packages/log
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser
@@ -177,6 +180,9 @@ importers:
       '@ursainyk/env':
         specifier: workspace:^
         version: link:../../packages/env
+      '@ursainyk/log':
+        specifier: workspace:^
+        version: link:../../packages/log
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser

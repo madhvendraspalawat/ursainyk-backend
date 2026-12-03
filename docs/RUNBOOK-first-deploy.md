@@ -29,7 +29,7 @@ With the `migrate` image, the commands in the steps below are run as, for exampl
 ```sh
 docker run --rm -e DATABASE_URL=… <migrate-image>                      # step 1
 docker run --rm -e DATABASE_URL=… <migrate-image> node dist/cli.js reference
-docker run --rm -e DATABASE_URL=… -e PORTAL_BASE_URL=… <migrate-image> \
+docker run --rm -e DATABASE_URL=… <migrate-image> \
   node dist/cli.js admin --email … --name "…"
 ```
 
@@ -55,7 +55,7 @@ Inside the image the tools are called directly (`node dist/cli.js …`), not thr
    ```sh
    pnpm bootstrap:admin -- --email first.admin@example.in --name "First Admin"
    ```
-   This creates the account with no password and queues a set-password email. The command never prints a password, a token or a link.
+   This creates the account with no password and queues a set-password email. There is no password, token or link to print: the worker creates the link when it sends the email (it needs `PORTAL_BASE_URL`).
 5. **Second Super Admin**, straight away:
    ```sh
    pnpm bootstrap:admin -- --email second.admin@example.in --name "Second Admin" --additional

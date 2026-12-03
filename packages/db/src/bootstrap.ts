@@ -11,10 +11,7 @@
 //                   set-password link, like every user after them.
 //
 // Both are idempotent: running them again changes nothing.
-import { createHash, randomBytes } from 'node:crypto';
 import type { PrismaClient } from './generated/prisma/client';
-
-const SET_PASSWORD_LINK_TTL_MS = 48 * 3600 * 1000;
 
 interface Template {
   key: string;
@@ -131,10 +128,11 @@ export interface BootstrapAdminResult {
 }
 
 /**
- * Create a Super Admin with no password and email them a set-password link.
- * Redeeming it also yields their two-factor enrolment token (ADR-0018), so
- * this is the whole way in: no password is ever chosen, printed or returned
- * here, and the link is never shown to whoever runs the command.
+ * Create a Super Admin with no password and queue a set-password email.
+ * Redeeming the link also yields their two-factor enrolment token
+ * (ADR-0018), so this is the whole way in: no password is ever chosen,
+ * printed or returned here. The link does not exist yet when this returns:
+ * the worker creates the token when it sends the email (ADR-0019).
  *
  * Refuses if a Super Admin already exists, unless `additional` is set: the
  * intended use is the first one or two accounts of an environment. After
@@ -142,13 +140,12 @@ export interface BootstrapAdminResult {
  */
 export async function bootstrapAdmin(
   db: PrismaClient,
-  opts: { email: string; name: string; portalBaseUrl: string; additional?: boolean },
+  opts: { email: string; name: string; additional?: boolean },
 ): Promise<BootstrapAdminResult> {
   const email = opts.email.trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('email is not valid');
   const name = opts.name.trim();
   if (name === '') throw new Error('name is required');
-  const base = opts.portalBaseUrl.replace(/\/+$/, '');
 
   const existing = await db.user.findUnique({ where: { email } });
   if (existing) return { userId: existing.id, created: false };
@@ -163,7 +160,6 @@ export async function bootstrapAdmin(
       'the invite email template is missing; run the reference bootstrap first, or the link could never be sent',
     );
 
-  const token = randomBytes(32).toString('base64url');
   return db.$transaction(async (tx) => {
     const user = await tx.user.create({
       data: {
@@ -174,17 +170,10 @@ export async function bootstrapAdmin(
         roles: { create: [{ role: 'SUPER_ADMIN' }] },
       },
     });
-    await tx.passwordSetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: createHash('sha256').update(token).digest('hex'),
-        expiresAt: new Date(Date.now() + SET_PASSWORD_LINK_TTL_MS),
-      },
-    });
     await tx.outbox.create({
       data: {
         eventType: 'user.invited',
-        payload: { userId: user.id, link: `${base}/set-password?token=${token}` },
+        payload: { userId: user.id },
       },
     });
     // No human actor: this ran from a deploy task. Super Admin tier.
