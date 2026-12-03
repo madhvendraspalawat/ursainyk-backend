@@ -36,7 +36,12 @@ export async function createApp(
   const moduleFixture = await builder.compile();
   const app: INestApplication<App> = moduleFixture.createNestApplication();
   app.useGlobalFilters(new ZodExceptionFilter());
-  await app.init();
+  // Listen once, on IPv4 loopback explicitly. Left to itself supertest
+  // opens the server per request on a random port on ALL interfaces, and
+  // then connects to 127.0.0.1: if another local program already listens on
+  // 127.0.0.1 at that port, it answers instead of this app (seen as stray
+  // 401/404s). Binding to 127.0.0.1 makes the kernel pick a port free there.
+  await app.listen(0, '127.0.0.1');
   return app;
 }
 

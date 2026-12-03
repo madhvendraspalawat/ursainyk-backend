@@ -128,11 +128,14 @@ describe('verification corrections (e2e)', () => {
   beforeAll(async () => {
     app = await createApp({ clock });
     http = app.getHttpServer();
+    // Its own ESM Manager: the auth suite switches two-factor login on for
+    // the seed one, which would make this suite depend on run order.
+    const ownManager = await seedPortalUser({ roles: ['ESM_MANAGER'] });
     [esm, finance, ops, manager] = await Promise.all([
       login(app, 'esm@dev.local'),
       login(app, 'finance@dev.local'),
       login(app, 'ops@dev.local'),
-      login(app, 'esm-manager@dev.local'),
+      login(app, ownManager.email),
     ]);
     esmUserId = (
       await db().user.findUniqueOrThrow({ where: { email: 'esm@dev.local' } })
