@@ -15,3 +15,4 @@ One file per decision, numbered, never edited after acceptance — supersede wit
 - [ADR-0011](./0011-product-name-ursainyk.md) — Product name is Ursainyk
 - [ADR-0012](./0012-audit-chain-and-decision-capture.md) — Hash-chained audit, two-tier visibility, decision capture for AI training
 - [ADR-0017](./0017-runtime-configuration.md) — Configuration validated once at boot; strict (production) rules unless NODE_ENV is development or test
+- [ADR-0018](./0018-head-office-two-factor.md) — Two-factor for head-office roles: enrolment by emailed token, replacement needs the current code, Super Admin reset, lockout (supersedes the two-factor part of ADR-0004)
