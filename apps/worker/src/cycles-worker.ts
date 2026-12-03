@@ -1,21 +1,14 @@
 import nodemailer from 'nodemailer';
 import { Queue, Worker } from 'bullmq';
 import type IORedis from 'ioredis';
-import type { Db } from '@ursainyk/db';
+import { withGlobalScope, type Db } from '@ursainyk/db';
+import {
+  currentPeriod,
+  nextPeriodStart,
+  previousPeriod,
+} from '@ursainyk/engine-billing';
 
 export const CYCLES_QUEUE = 'cycles';
-
-/** 'YYYY-MM' in IST — the business operates on Indian months. */
-export function currentPeriod(now = new Date()): string {
-  const ist = new Date(now.getTime() + 5.5 * 3600 * 1000);
-  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
-export function previousPeriod(period: string): string {
-  const [y, m] = period.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 2, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
 
 /**
  * Daily operational cycle (PLAN wk 9–11), one repeatable job:
@@ -41,7 +34,7 @@ export function startCyclesWorker(connection: IORedis, db: Db): Worker {
   return new Worker(
     CYCLES_QUEUE,
     async () => {
-      const period = currentPeriod();
+      const period = currentPeriod(new Date());
       await verificationReminders(db, period);
       await winbackDigest(db, previousPeriod(period));
       await chainCheck(db);
@@ -51,11 +44,21 @@ export function startCyclesWorker(connection: IORedis, db: Db): Worker {
 }
 
 async function verificationReminders(db: Db, period: string): Promise<void> {
-  const due = await db.placement.groupBy({
-    by: ['centreId'],
-    where: { stage: 'JOINED', centreId: { not: null }, verifications: { none: { period } } },
-    _count: true,
-  });
+  // Placement is row-secured (ADR-0007): without a scope the restricted
+  // database role sees no rows and no reminder would ever be sent.
+  // Same predicate as the API's due list (VerificationService.due).
+  const due = await withGlobalScope(db, (tx) =>
+    tx.placement.groupBy({
+      by: ['centreId'],
+      where: {
+        stage: 'JOINED',
+        joinedAt: { lt: nextPeriodStart(period) },
+        centreId: { not: null },
+        verifications: { none: { period } },
+      },
+      _count: true,
+    }),
+  );
   for (const row of due) {
     if (!row.centreId) continue;
     await db.outbox.create({
@@ -68,10 +71,13 @@ async function verificationReminders(db: Db, period: string): Promise<void> {
 }
 
 async function winbackDigest(db: Db, period: string): Promise<void> {
-  const left = await db.verification.findMany({
-    where: { period, outcome: 'LEFT' },
-    include: { placement: { select: { centreId: true } } },
-  });
+  // Reads Placement through the relation: needs the scope for the same reason.
+  const left = await withGlobalScope(db, (tx) =>
+    tx.verification.findMany({
+      where: { period, outcome: 'LEFT' },
+      include: { placement: { select: { centreId: true } } },
+    }),
+  );
   const byCentre = new Map<string, number>();
   for (const v of left) {
     if (!v.placement.centreId) continue;

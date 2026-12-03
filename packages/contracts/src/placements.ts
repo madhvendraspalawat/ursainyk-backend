@@ -1,5 +1,6 @@
 // Placement pipeline + verification + matching schemas. zod at every boundary.
 import { z } from 'zod';
+import { PeriodSchema } from './period';
 
 export const PLACEMENT_STAGES = ['MET', 'SUITABLE', 'CALLBACK', 'PLACED', 'JOINED'] as const;
 export const VERIFICATION_OUTCOMES = ['ACTIVE', 'LEFT', 'WON_BACK'] as const;
@@ -10,9 +11,20 @@ export const PlacementCreateSchema = z.object({
 });
 export type PlacementCreate = z.infer<typeof PlacementCreateSchema>;
 
-export const PlacementStageSchema = z.object({
-  stage: z.enum(PLACEMENT_STAGES),
-});
+export const PlacementStageSchema = z
+  .object({
+    stage: z.enum(PLACEMENT_STAGES),
+    /**
+     * The India calendar date the person actually joined, for a JOINED
+     * transition recorded late. Not in the future and at most 31 days before
+     * the placement was created. Omitted: the joining date is now.
+     */
+    joinedOn: z.iso.date().optional(),
+  })
+  .refine((v) => v.joinedOn === undefined || v.stage === 'JOINED', {
+    message: 'joinedOn is only valid with stage JOINED',
+    path: ['joinedOn'],
+  });
 export type PlacementStage = z.infer<typeof PlacementStageSchema>;
 
 export const PlacementListQuerySchema = z.object({
@@ -22,8 +34,6 @@ export const PlacementListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 export type PlacementListQuery = z.infer<typeof PlacementListQuerySchema>;
-
-const PeriodSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'period is YYYY-MM');
 
 export const VerificationCreateSchema = z.object({
   placementId: z.string().uuid(),

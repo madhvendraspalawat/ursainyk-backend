@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   InternalServerErrorException,
@@ -13,10 +14,12 @@ import type {
 import { withGlobalScope, type Prisma } from '@ursainyk/db';
 import {
   computeBillingRun,
+  currentPeriod,
   type BillingRates,
   type VerificationFact,
 } from '@ursainyk/engine-billing';
 import { scopeOf } from '@ursainyk/rbac';
+import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -75,12 +78,19 @@ export class BillingService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly clock: Clock,
   ) {}
 
   async run(actor: AuthUser, input: BillingRun): Promise<BillingRunResult> {
+    const { period } = input;
+    // Only months that have ended (India time). A fact for the running month
+    // can still turn out wrong, and a billed line cannot be taken back.
+    if (period >= currentPeriod(this.clock.now()))
+      throw new BadRequestException(
+        'billing runs only for months that have ended',
+      );
     const rates = await this.rates();
     const runId = randomUUID();
-    const { period } = input;
 
     // One transaction: ledger lines, outbox event and audit row commit
     // together or not at all.

@@ -5,6 +5,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { createPrismaClient, withGlobalScope, type Db } from '@ursainyk/db';
 import { AppModule } from '../src/app.module';
+import { Clock } from '../src/common/clock';
 import { ZodExceptionFilter } from '../src/zod-exception.filter';
 
 /**
@@ -12,17 +13,40 @@ import { ZodExceptionFilter } from '../src/zod-exception.filter';
  * The throttler is bypassed — e2e suites hammer auth endpoints far past the
  * production 5/min limit by design.
  */
-export async function createApp(): Promise<INestApplication<App>> {
+export async function createApp(
+  opts: { clock?: Clock } = {},
+): Promise<INestApplication<App>> {
   process.env.DATABASE_URL = process.env.E2E_DATABASE_URL;
   process.env.PORTAL_BASE_URL = 'http://portal.e2e.local';
   process.env.THROTTLE_DISABLED = '1';
-  const moduleFixture = await Test.createTestingModule({
-    imports: [AppModule],
-  }).compile();
+  const builder = Test.createTestingModule({ imports: [AppModule] });
+  if (opts.clock) builder.overrideProvider(Clock).useValue(opts.clock);
+  const moduleFixture = await builder.compile();
   const app: INestApplication<App> = moduleFixture.createNestApplication();
   app.useGlobalFilters(new ZodExceptionFilter());
   await app.init();
   return app;
+}
+
+/**
+ * A settable clock for suites that test month boundaries (pass it to
+ * createApp). It only replaces the API's Clock provider; the database keeps
+ * stamping createdAt with the real time. So keep it AT OR AFTER the real
+ * present: a clock in the past would put "now" before rows that already
+ * exist.
+ */
+export class FakeClock extends Clock {
+  private current: Date;
+  constructor(iso: string) {
+    super();
+    this.current = new Date(iso);
+  }
+  override now(): Date {
+    return new Date(this.current);
+  }
+  set(iso: string): void {
+    this.current = new Date(iso);
+  }
 }
 
 /** Close the app and the suite's Prisma handle so jest can exit cleanly. */

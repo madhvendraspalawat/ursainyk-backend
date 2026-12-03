@@ -1,7 +1,15 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { createApp, db, login, seedIds, RUN, teardown } from './helpers';
+import {
+  createApp,
+  db,
+  FakeClock,
+  login,
+  seedIds,
+  RUN,
+  teardown,
+} from './helpers';
 
 /**
  * The golden path as one regression test: intake → review (auto-score) →
@@ -19,10 +27,13 @@ describe('golden path (e2e)', () => {
   let candidateId: string;
   let requirementId: string;
   let placementId: string;
-  const PERIOD = '2099-01'; // far-future period keeps reruns disjoint from ops data
+  const PERIOD = '2099-01';
+  // The person joins and is verified in mid-January; billing happens once
+  // the month has ended.
+  const clock = new FakeClock('2099-01-15T06:00:00Z');
 
   beforeAll(async () => {
-    app = await createApp();
+    app = await createApp({ clock });
     http = app.getHttpServer();
     [esm, reviewer, ops, finance] = await Promise.all([
       login(app, 'esm@dev.local'),
@@ -128,6 +139,15 @@ describe('golden path (e2e)', () => {
       .set('authorization', `Bearer ${esm}`)
       .send({ placementId, period: PERIOD, outcome: 'LEFT' })
       .expect(409);
+  });
+
+  it('billing waits for the month to end', async () => {
+    await request(http)
+      .post('/billing/runs')
+      .set('authorization', `Bearer ${finance}`)
+      .send({ period: PERIOD, idempotencyKey: `e2e-early-${RUN}` })
+      .expect(400);
+    clock.set('2099-02-03T06:00:00Z');
   });
 
   it('billing runs are idempotent and projections sum from the ledger', async () => {

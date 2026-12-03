@@ -6,6 +6,7 @@ import { AuditService } from '../src/modules/audit/audit.service';
 import {
   createApp,
   db,
+  FakeClock,
   login,
   RUN,
   seedBillablePlacement,
@@ -72,7 +73,8 @@ describe('billing runs: one line per placement, period and kind (e2e)', () => {
     });
 
   beforeAll(async () => {
-    app = await createApp();
+    // Every 2098 month below has ended; 2099-01 is the month in progress.
+    app = await createApp({ clock: new FakeClock('2099-01-15T06:00:00Z') });
     http = app.getHttpServer();
     finance = await login(app, 'finance@dev.local');
   });
@@ -346,6 +348,13 @@ describe('billing runs: one line per placement, period and kind (e2e)', () => {
         invoicedPaise: PRICE.toString(),
         payoutPaise: '0',
       });
+    });
+
+    it('the month in progress and future months are refused', async () => {
+      await seedBillablePlacement('2099-01');
+      await run('2099-01', `e2e-running-${RUN}`).expect(400);
+      await run('2099-05', `e2e-future-${RUN}`).expect(400);
+      expect(await ledger('2099-01')).toHaveLength(0);
     });
 
     it('a month with no verification facts is refused', async () => {

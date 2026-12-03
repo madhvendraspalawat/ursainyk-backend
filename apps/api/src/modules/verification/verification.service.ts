@@ -6,6 +6,12 @@ import {
 } from '@nestjs/common';
 import type { VerificationCreate } from '@ursainyk/contracts';
 import { withTerritoryScope, type Verification } from '@ursainyk/db';
+import {
+  currentPeriod,
+  nextPeriodStart,
+  periodOf,
+} from '@ursainyk/engine-billing';
+import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
 import { OutboxService } from '../notifications/outbox.service';
@@ -14,9 +20,15 @@ import type { AuthUser } from '../identity/auth-user';
 
 /**
  * Monthly active-verification (the business heartbeat): immutable facts
- * (ADR-0005 — DB trigger blocks UPDATE/DELETE; corrections are new periods,
- * not edits) that drive contractor invoices AND ESM payouts. Every outcome is
- * also a VERIFICATION_OUTCOME DecisionEvent (churn-prediction training).
+ * (ADR-0005 — DB trigger blocks UPDATE/DELETE) that drive contractor invoices
+ * AND ESM payouts. Every outcome is also a VERIFICATION_OUTCOME DecisionEvent
+ * (churn-prediction training).
+ *
+ * A fact can only be recorded for a month the person could have worked:
+ * the placement is JOINED, the month is not in the future, and it is not
+ * before the month of joining (India time). Billing prices every billable
+ * fact it finds, so these checks are what keeps a never-joined or
+ * not-yet-happened month off an invoice.
  */
 @Injectable()
 export class VerificationService {
@@ -25,13 +37,21 @@ export class VerificationService {
     private readonly audit: AuditService,
     private readonly decisions: DecisionService,
     private readonly outbox: OutboxService,
+    private readonly clock: Clock,
   ) {}
 
   async submit(
     actor: AuthUser,
     input: VerificationCreate,
   ): Promise<Verification> {
-    const created = await withTerritoryScope(
+    if (input.period > currentPeriod(this.clock.now()))
+      throw new BadRequestException('period is in the future');
+    // Outside the transaction on purpose, see DecisionService.pseudonymFor.
+    const subjectKey = await this.decisions.pseudonymFor(
+      'placement',
+      input.placementId,
+    );
+    return withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
       async (tx) => {
@@ -42,24 +62,19 @@ export class VerificationService {
           },
         });
         if (!placement) throw new NotFoundException('placement not found');
-        if (placement.stage !== 'PLACED' && placement.stage !== 'JOINED')
+        if (placement.stage !== 'JOINED' || !placement.joinedAt)
           throw new BadRequestException(
-            'only PLACED/JOINED placements are verifiable',
+            'only JOINED placements are verifiable',
           );
+        if (input.period < periodOf(placement.joinedAt))
+          throw new BadRequestException(
+            `period is before the joining month (${periodOf(placement.joinedAt)})`,
+          );
+        let row: Verification;
         try {
-          const row = await tx.verification.create({
+          row = await tx.verification.create({
             data: { ...input, submittedById: actor.userId },
           });
-          await this.outbox.emit(
-            'verification.completed',
-            {
-              placementId: input.placementId,
-              period: input.period,
-              outcome: input.outcome,
-            },
-            tx,
-          );
-          return row;
         } catch (e) {
           if ((e as { code?: string }).code === 'P2002')
             throw new ConflictException(
@@ -67,27 +82,45 @@ export class VerificationService {
             ); // immutable fact
           throw e;
         }
+        await this.outbox.emit(
+          'verification.completed',
+          {
+            placementId: input.placementId,
+            period: input.period,
+            outcome: input.outcome,
+          },
+          tx,
+        );
+        // Audit and decision rows last, in the same transaction as the fact:
+        // a money fact must never exist without its audit row. The chain
+        // lock is held from here to commit.
+        await this.audit.record(
+          {
+            actorType: 'user',
+            actorId: actor.userId,
+            action: 'verification.submit',
+            entity: 'Placement',
+            entityId: input.placementId,
+            data: { period: input.period, outcome: input.outcome },
+          },
+          tx,
+        );
+        await this.decisions.recordDecision(
+          {
+            decisionType: 'VERIFICATION_OUTCOME',
+            subjectType: 'placement',
+            subjectId: input.placementId,
+            actorRole: 'ESM_CENTRE',
+            actorId: actor.userId,
+            output: { period: input.period, outcome: input.outcome },
+            label: input.outcome.toLowerCase(),
+            consentBasis: 'consent:v1',
+          },
+          { tx, subjectKey },
+        );
+        return row;
       },
     );
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action: 'verification.submit',
-      entity: 'Placement',
-      entityId: input.placementId,
-      data: { period: input.period, outcome: input.outcome },
-    });
-    await this.decisions.recordDecision({
-      decisionType: 'VERIFICATION_OUTCOME',
-      subjectType: 'placement',
-      subjectId: input.placementId,
-      actorRole: 'ESM_CENTRE',
-      actorId: actor.userId,
-      output: { period: input.period, outcome: input.outcome },
-      label: input.outcome.toLowerCase(),
-      consentBasis: 'consent:v1',
-    });
-    return created;
   }
 
   /** Retention list ("these N left — call them"): LEFT in `period`, not since won back. */
@@ -128,8 +161,14 @@ export class VerificationService {
     };
   }
 
-  /** Work-list: JOINED placements in the caller's territories missing this period's fact. */
+  /**
+   * Work-list: placements in the caller's territories that had joined by the
+   * end of `period` and are missing its fact. Same rules as `submit`, so
+   * everything listed can actually be verified.
+   */
   async due(actor: AuthUser, period: string) {
+    if (period > currentPeriod(this.clock.now()))
+      throw new BadRequestException('period is in the future');
     const rows = await withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
@@ -138,6 +177,7 @@ export class VerificationService {
           where: {
             territoryId: { in: actor.territoryIds },
             stage: 'JOINED',
+            joinedAt: { lt: nextPeriodStart(period) },
             verifications: { none: { period } },
           },
           orderBy: { id: 'asc' },

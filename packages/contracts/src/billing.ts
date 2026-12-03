@@ -1,7 +1,6 @@
 // Billing / payouts / scoring-config / admin-org / system-config schemas.
 import { z } from 'zod';
-
-const PeriodSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'period is YYYY-MM');
+import { PeriodSchema } from './period';
 
 export const BillingRunSchema = z.object({
   period: PeriodSchema,
