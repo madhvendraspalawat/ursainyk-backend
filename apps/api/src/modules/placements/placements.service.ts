@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -9,8 +10,11 @@ import {
   withGlobalScope,
   withTerritoryScope,
   type Placement,
+  type Prisma,
 } from '@ursainyk/db';
+import { addDays, istDate, istNoon } from '@ursainyk/engine-billing';
 import { scopeOf } from '@ursainyk/rbac';
+import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -25,6 +29,9 @@ const STAGE_ORDER = [
 ] as const;
 type Stage = (typeof STAGE_ORDER)[number];
 
+/** How far before a placement's creation a centre may date the joining (owner decision, 2026-12-02). */
+const JOINED_LOOKBACK_DAYS = 31;
+
 /** ESM pipeline (met → suitable → callback → placed → joined). Territory-scoped both layers. */
 @Injectable()
 export class PlacementsService {
@@ -32,66 +39,144 @@ export class PlacementsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly clock: Clock,
   ) {}
 
+  /**
+   * Create-or-get on the (candidate, requirement) pair (ADR-0014). A repeat
+   * request (double click, offline replay, a suggestion accepted after a
+   * direct create) returns the existing placement instead of making a second
+   * one that would be verified and billed separately.
+   */
   async create(
     actor: AuthUser,
     candidateId: string,
     requirementId: string,
-  ): Promise<Placement> {
-    const created = await withTerritoryScope(
+  ): Promise<{ placement: Placement; created: boolean }> {
+    return withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
       async (tx) => {
-        const candidate = await tx.candidate.findFirst({
-          where: { id: candidateId, territoryId: { in: actor.territoryIds } },
-        });
-        if (!candidate) throw new NotFoundException('candidate not found');
-        if (candidate.status !== 'APPROVED')
-          throw new BadRequestException('candidate must be APPROVED');
-        const requirement = await tx.requirement.findFirst({
-          where: {
-            id: requirementId,
-            territoryId: { in: actor.territoryIds },
-            status: 'OPEN',
-          },
-        });
-        if (!requirement) throw new NotFoundException('requirement not found');
-
-        const centre = await tx.centreTerritory.findFirst({
-          where: {
-            territoryId: candidate.territoryId ?? undefined,
-            centre: { members: { some: { userId: actor.userId } } },
-          },
-          select: { centreId: true },
-        });
-        return tx.placement.create({
-          data: {
-            candidateId,
-            requirementId,
-            territoryId: candidate.territoryId,
-            centreId: centre?.centreId ?? null,
-            createdById: actor.userId,
-          },
-        });
+        const result = await this.createInTx(
+          tx,
+          actor,
+          candidateId,
+          requirementId,
+        );
+        // Last statement: the audit chain lock is held from here to commit.
+        if (result.created)
+          await this.auditCreated(actor, result.placement.id, tx);
+        return result;
       },
     );
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action: 'placement.create',
-      entity: 'Placement',
-      entityId: created.id,
-    });
-    return created;
   }
 
-  /** Forward-only pipeline; JOINED stamps joinedAt and emits placement.joined. */
+  /** Audit row for a placement that was really created. Call inside the creating transaction. */
+  auditCreated(
+    actor: AuthUser,
+    placementId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<bigint> {
+    return this.audit.record(
+      {
+        actorType: 'user',
+        actorId: actor.userId,
+        action: 'placement.create',
+        entity: 'Placement',
+        entityId: placementId,
+      },
+      tx,
+    );
+  }
+
+  /**
+   * The create-or-get itself, for callers that own the transaction (matching
+   * accept). `tx` must be territory-scoped to `actor.territoryIds`. Writes no
+   * audit row: the caller audits, last, when `created` is true.
+   */
+  async createInTx(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    candidateId: string,
+    requirementId: string,
+  ): Promise<{ placement: Placement; created: boolean }> {
+    // Explicit territory filter as well as RLS (ADR-0007: scoped twice).
+    const findPair = () =>
+      tx.placement.findFirst({
+        where: {
+          candidateId,
+          requirementId,
+          territoryId: { in: actor.territoryIds },
+        },
+      });
+
+    // Before the eligibility checks: a replay must still succeed after the
+    // requirement has closed or been filled.
+    const existing = await findPair();
+    if (existing) return { placement: existing, created: false };
+
+    const candidate = await tx.candidate.findFirst({
+      where: { id: candidateId, territoryId: { in: actor.territoryIds } },
+    });
+    if (!candidate) throw new NotFoundException('candidate not found');
+    if (candidate.status !== 'APPROVED')
+      throw new BadRequestException('candidate must be APPROVED');
+    const requirement = await tx.requirement.findFirst({
+      where: {
+        id: requirementId,
+        territoryId: { in: actor.territoryIds },
+        status: 'OPEN',
+      },
+    });
+    if (!requirement) throw new NotFoundException('requirement not found');
+
+    const centre = await tx.centreTerritory.findFirst({
+      where: {
+        territoryId: candidate.territoryId ?? undefined,
+        centre: { members: { some: { userId: actor.userId } } },
+      },
+      select: { centreId: true },
+    });
+    // ON CONFLICT DO NOTHING: a concurrent create for the same pair waits for
+    // the other transaction, then skips. A caught unique violation would
+    // abort this transaction instead.
+    const { count } = await tx.placement.createMany({
+      data: [
+        {
+          candidateId,
+          requirementId,
+          territoryId: candidate.territoryId,
+          centreId: centre?.centreId ?? null,
+          createdById: actor.userId,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    const placement = await findPair();
+    // Skipped, yet not visible to this caller: the pair exists outside their
+    // territories. Say so rather than pretend it was created.
+    if (!placement)
+      throw new ConflictException(
+        'a placement for this candidate and requirement already exists outside your territories',
+      );
+    return { placement, created: count === 1 };
+  }
+
+  /**
+   * Forward-only pipeline; JOINED stamps joinedAt and emits placement.joined.
+   *
+   * `joinedOn` is the real joining date when the centre records it late. The
+   * joining month is the first month that can be verified and billed, so the
+   * date is bounded: not in the future, and at most JOINED_LOOKBACK_DAYS
+   * before the placement was entered. Compared as India calendar dates.
+   */
   async setStage(
     actor: AuthUser,
     id: string,
     stage: Stage,
+    joinedOn?: string,
   ): Promise<Placement> {
+    const now = this.clock.now();
     const updated = await withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
@@ -106,9 +191,27 @@ export class PlacementsService {
           throw new BadRequestException(
             `pipeline is forward-only (${row.stage} → ${stage})`,
           );
+        let joinedAt: Date | undefined;
+        if (stage === 'JOINED') {
+          if (joinedOn !== undefined) {
+            if (joinedOn > istDate(now))
+              throw new BadRequestException('joinedOn is in the future');
+            const earliest = addDays(
+              istDate(row.createdAt),
+              -JOINED_LOOKBACK_DAYS,
+            );
+            if (joinedOn < earliest)
+              throw new BadRequestException(
+                `joinedOn can be at most ${JOINED_LOOKBACK_DAYS} days before the placement was created (earliest ${earliest})`,
+              );
+            joinedAt = istNoon(joinedOn);
+          } else {
+            joinedAt = now;
+          }
+        }
         const next = await tx.placement.update({
           where: { id },
-          data: { stage, ...(stage === 'JOINED' && { joinedAt: new Date() }) },
+          data: { stage, ...(joinedAt && { joinedAt }) },
         });
         if (stage === 'JOINED')
           await this.outbox.emit('placement.joined', { placementId: id }, tx);
@@ -121,7 +224,7 @@ export class PlacementsService {
       action: 'placement.stage',
       entity: 'Placement',
       entityId: id,
-      data: { stage },
+      data: { stage, ...(joinedOn !== undefined && { joinedOn }) },
     });
     return updated;
   }
