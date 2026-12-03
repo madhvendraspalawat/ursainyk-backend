@@ -5,6 +5,9 @@
   "description": "zod schemas shared by api and worker; source of the OpenAPI contract",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -21,10 +21,14 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1116.0",
+    "@sentry/node": "^11.23.0",
     "@ursainyk/db": "workspace:^",
     "@ursainyk/engine-billing": "workspace:^",
+    "@ursainyk/env": "workspace:^",
+    "@ursainyk/log": "workspace:^",
     "@ursainyk/parser": "workspace:^",
     "bullmq": "^6.2.0",
+    "dotenv": "^17.4.2",
     "ioredis": "^6.0.0",
     "nodemailer": "^9.0.5"
   }

@@ -1,49 +1,131 @@
 // Worker entrypoint — separate ECS service from the API (ADR-0002).
 // Running now: outbox relay + notifications fan-out (ADR-0010).
 // Coming with their workstreams: parser jobs, verification cycles, billing runs.
+import 'dotenv/config';
 import { Queue } from 'bullmq';
+import { EnvError, loadWorkerEnv } from '@ursainyk/env';
 import { createPrismaClient } from '@ursainyk/db';
 import { NOTIFICATIONS_QUEUE, OutboxRelay, PARSER_QUEUE } from './outbox-relay';
 import { startParserWorker } from './parser-worker';
 import { scheduleCycles, startCyclesWorker } from './cycles-worker';
 import { startNotificationsWorker } from './notifications-worker';
-import { createRedis } from './redis';
+import { log } from './log';
+import { closeSentry, initSentry, reportError } from './sentry';
+import { createRedis as newRedis } from './redis';
+
+/** Below the orchestrator's kill timeout, so the worker exits on its own terms. */
+const SHUTDOWN_DEADLINE_MS = 25_000;
 
 async function main() {
-  const db = createPrismaClient(
-    process.env.DATABASE_URL ?? 'postgresql://nabhahita:nabhahita@localhost:5432/nabhahita',
-  );
+  // Validate before anything connects (ADR-0017): in production a missing
+  // setting stops the worker here rather than falling back to localhost.
+  const env = loadWorkerEnv(process.env);
+  // Error reporting: nothing is initialised unless SENTRY_DSN is set.
+  initSentry(env.sentry);
+  const db = createPrismaClient(env.databaseUrl);
+  const createRedis = () => newRedis(env.redisUrl);
   const queueConnection = createRedis();
   const workerConnection = createRedis();
   const notificationsQueue = new Queue(NOTIFICATIONS_QUEUE, { connection: queueConnection });
   const parserQueue = new Queue(PARSER_QUEUE, { connection: queueConnection });
   const relay = new OutboxRelay(db, { notifications: notificationsQueue, parser: parserQueue });
-  const notifications = startNotificationsWorker(workerConnection, db);
-  const parserWorker = startParserWorker(createRedis(), db);
+  const notifications = startNotificationsWorker(workerConnection, db, env);
+  const parserWorker = startParserWorker(createRedis(), db, env);
   const cyclesQueue = await scheduleCycles(createRedis());
-  const cyclesWorker = startCyclesWorker(createRedis(), db);
+  const cyclesWorker = startCyclesWorker(createRedis(), db, env);
+
+  // A job that fails, and a worker that loses its connection, must leave a
+  // line: without these listeners BullMQ records the failure in Redis and
+  // nothing reaches the logs. Only the job's identity is logged, never its
+  // payload.
+  for (const [queue, worker] of Object.entries({
+    notifications,
+    parser: parserWorker,
+    cycles: cyclesWorker,
+  })) {
+    worker.on('failed', (job, error) => {
+      log.error('job failed', {
+        queue,
+        jobId: job?.id,
+        jobName: job?.name,
+        attempt: job?.attemptsMade,
+        attempts: job?.opts.attempts,
+        error,
+      });
+      // Reported once, when the job has no attempts left: a retry that
+      // later succeeds is not an incident.
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1))
+        reportError(error, { queue, jobName: job.name, jobId: job.id });
+    });
+    worker.on('error', (error) => {
+      log.error('worker error', { queue, error });
+    });
+  }
 
   relay.start();
-  console.log('ursainyk-worker: outbox relay + notifications + parser workers running');
+  log.info('worker started', {
+    queues: ['notifications', 'parser', 'cycles'],
+  });
 
-  const shutdown = async () => {
-    await relay.stop();
-    await notifications.close();
-    await parserWorker.close();
-    await cyclesWorker.close();
-    await cyclesQueue.close();
-    await notificationsQueue.close();
-    await parserQueue.close();
-    queueConnection.disconnect();
-    workerConnection.disconnect();
-    await db.$disconnect();
-    process.exit(0);
+  // SIGTERM from the orchestrator: finish what is in flight, then exit.
+  // Once only (a second signal must not start a second teardown), with a
+  // deadline shorter than the orchestrator's kill timeout, and a non-zero
+  // exit if teardown itself fails or runs out of time.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info('shutting down', { signal });
+    const deadline = setTimeout(() => {
+      log.error('shutdown deadline exceeded, exiting');
+      process.exit(1);
+    }, SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+    (async () => {
+      await relay.stop();
+      await notifications.close();
+      await parserWorker.close();
+      await cyclesWorker.close();
+      await cyclesQueue.close();
+      await notificationsQueue.close();
+      await parserQueue.close();
+      queueConnection.disconnect();
+      workerConnection.disconnect();
+      await db.$disconnect();
+      await closeSentry();
+    })().then(
+      () => process.exit(0),
+      (e: unknown) => {
+        log.error('shutdown failed', { error: e });
+        process.exit(1);
+      },
+    );
   };
-  process.on('SIGINT', () => void shutdown());
-  process.on('SIGTERM', () => void shutdown());
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-main().catch((e) => {
-  console.error(e);
+// A promise nobody awaited has failed, or something threw outside any
+// handler: the process state is unknown. Say so in the log, then exit and
+// let the orchestrator start a clean one. Jobs in flight are retried.
+const fatal = (message: string, error: unknown) => {
+  log.error(message, { error });
+  reportError(error, {});
+  // Give the report two seconds to leave, then exit regardless.
+  void closeSentry().finally(() => process.exit(1));
+};
+process.on('unhandledRejection', (reason) => {
+  fatal('unhandled rejection, exiting', reason);
+});
+process.on('uncaughtException', (error) => {
+  fatal('uncaught exception, exiting', error);
+});
+
+main().catch((e: unknown) => {
+  // EnvError text names variables only, never values.
+  // Plain text on purpose: this is the one line an operator reads when a
+  // deploy will not start.
+  if (e instanceof EnvError) console.error(e.message);
+  else log.error('worker failed to start', { error: e });
   process.exit(1);
 });

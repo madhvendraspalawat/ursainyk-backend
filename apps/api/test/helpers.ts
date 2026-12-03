@@ -6,6 +6,7 @@ import type { App } from 'supertest/types';
 import {
   createPrismaClient,
   lockPeriod,
+  mintSetPasswordToken,
   withGlobalScope,
   type Db,
   type Verification,
@@ -16,26 +17,34 @@ import {
   positionOf,
   reversalOf,
 } from '@ursainyk/engine-billing';
+import { loadApiEnv, type ApiEnv } from '@ursainyk/env';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
 import { Clock } from '../src/common/clock';
-import { ZodExceptionFilter } from '../src/zod-exception.filter';
+import { APP_ENV } from '../src/env/env.module';
 
 /**
- * Boots the real AppModule against the isolated e2e database (globalSetup).
- * The throttler is bypassed — e2e suites hammer auth endpoints far past the
- * production 5/min limit by design.
+ * Boots the real AppModule against the isolated e2e database (globalSetup),
+ * configured exactly as main.ts configures it. The throttler is bypassed by
+ * default: e2e suites hammer auth endpoints far past the production limits
+ * by design. Pass `env` to change any setting for one suite, for example
+ * `{ throttleDisabled: false }` to test the limiter itself.
  */
 export async function createApp(
-  opts: { clock?: Clock } = {},
+  opts: { clock?: Clock; env?: Partial<ApiEnv> } = {},
 ): Promise<INestApplication<App>> {
   process.env.DATABASE_URL = process.env.E2E_DATABASE_URL;
   process.env.PORTAL_BASE_URL = 'http://portal.e2e.local';
   process.env.THROTTLE_DISABLED = '1';
   const builder = Test.createTestingModule({ imports: [AppModule] });
   if (opts.clock) builder.overrideProvider(Clock).useValue(opts.clock);
+  if (opts.env)
+    builder.overrideProvider(APP_ENV).useFactory({
+      factory: () => ({ ...loadApiEnv(process.env), ...opts.env }),
+    });
   const moduleFixture = await builder.compile();
   const app: INestApplication<App> = moduleFixture.createNestApplication();
-  app.useGlobalFilters(new ZodExceptionFilter());
+  configureApp(app);
   // Listen once, on IPv4 loopback explicitly. Left to itself supertest
   // opens the server per request on a random port on ALL interfaces, and
   // then connects to 127.0.0.1: if another local program already listens on
@@ -73,6 +82,26 @@ export async function teardown(app: INestApplication<App>): Promise<void> {
     await dbSingleton.$disconnect();
     dbSingleton = undefined;
   }
+}
+
+/**
+ * The token in the set-password email a user would receive.
+ *
+ * The API only asks for the email: the event carries the user id and
+ * nothing else (checked here, on every use), and the worker creates the
+ * token when it sends (ADR-0019). No worker runs in these tests, so this
+ * does what the worker does, with the same function.
+ */
+export async function emailedSetPasswordToken(userId: string): Promise<string> {
+  const row = await db().outbox.findFirstOrThrow({
+    where: {
+      eventType: 'user.invited',
+      payload: { path: ['userId'], equals: userId },
+    },
+    orderBy: { at: 'desc' },
+  });
+  expect(row.payload).toEqual({ userId });
+  return mintSetPasswordToken(db(), userId);
 }
 
 export const DEV_PASSWORD = 'dev-password-1';

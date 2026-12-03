@@ -18,3 +18,7 @@ One file per decision, numbered, never edited after acceptance — supersede wit
 - [ADR-0014](./0014-placement-uniqueness.md) — One placement per candidate and requirement; creating one is create-or-get
 - [ADR-0015](./0015-verification-corrections.md) — Verification facts are corrected by superseding facts; upward corrections need approval
 - [ADR-0016](./0016-reversals-and-billing-cycles.md) — Billed lines are undone by reversal lines; months are billed in cycles; projections are net
+- [ADR-0017](./0017-runtime-configuration.md) — Configuration validated once at boot; strict (production) rules unless NODE_ENV is development or test
+- [ADR-0018](./0018-head-office-two-factor.md) — Two-factor for head-office roles: enrolment by emailed token, replacement needs the current code, Super Admin reset, lockout (supersedes the two-factor part of ADR-0004)
+- [ADR-0019](./0019-logs-request-ids-errors.md) — Redacted JSON logs, request ids, one error filter; invite tokens are created when the email is sent
+- [ADR-0020](./0020-error-reporting.md) — Error reporting through Sentry: off without a DSN, no default integrations, scrubbed events only

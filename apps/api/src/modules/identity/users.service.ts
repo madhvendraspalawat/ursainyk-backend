@@ -1,7 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -10,7 +11,10 @@ import type { CreateUser } from '@ursainyk/contracts';
 import type { Role } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
+import { APP_ENV, type ApiEnv } from '../../env/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthService } from './auth.service';
+import { HEAD_OFFICE_ROLES } from './head-office';
 import { TokenService } from './token.service';
 import type { AuthUser } from './auth-user';
 
@@ -29,6 +33,8 @@ export class UsersService {
     private readonly tokens: TokenService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    @Inject(APP_ENV) private readonly env: ApiEnv,
+    private readonly auth: AuthService,
   ) {}
 
   /**
@@ -37,24 +43,18 @@ export class UsersService {
    * Fallback (no SMTP / no email): temp password returned once, as before.
    */
   private inviteEnabled(): boolean {
-    return (
-      process.env.SMTP_DISABLED !== '1' && Boolean(process.env.PORTAL_BASE_URL)
-    );
+    // Always true in production: the portal URL is required there and
+    // SMTP_DISABLED is refused, so a password never travels in a response.
+    return !this.env.smtpDisabled && this.env.portalBaseUrl !== null;
   }
 
+  /**
+   * Ask for a set-password email. The event carries the user id and nothing
+   * else: the worker creates the token when it sends, so the token never
+   * rests in the outbox or the job queue (ADR-0019).
+   */
   private async issueSetPasswordLink(userId: string): Promise<void> {
-    const token = randomBytes(32).toString('base64url');
-    await this.prisma.db.passwordSetToken.create({
-      data: {
-        userId,
-        tokenHash: createHash('sha256').update(token).digest('hex'),
-        expiresAt: new Date(Date.now() + 48 * 3600 * 1000),
-      },
-    });
-    await this.outbox.emit('user.invited', {
-      userId,
-      link: `${process.env.PORTAL_BASE_URL}/set-password?token=${token}`,
-    });
+    await this.outbox.emit('user.invited', { userId });
   }
 
   async createPortalUser(
@@ -116,7 +116,60 @@ export class UsersService {
       update: {},
       create: { userId, role, grantedById: actor.userId },
     });
+    // A head-office role must not arrive on an existing session. Refresh
+    // re-reads roles, so without this a user signed in with a password
+    // alone would get a head-office token on their next refresh (ADR-0018).
+    if (HEAD_OFFICE_ROLES.includes(role)) await this.tokens.revokeAll(userId);
     await this.auditGrant(actor, userId, role, 'role.grant');
+  }
+
+  /**
+   * Lost device: a Super Admin clears a user's authenticator (ADR-0018).
+   * Never your own: that would be a way to shed your second factor. The
+   * user's sessions end, and they enrol again with the token they get when
+   * they set a password through the emailed link.
+   */
+  async totpReset(
+    actor: AuthUser,
+    userId: string,
+  ): Promise<{ invited: boolean; mfaEnrollmentToken?: string }> {
+    if (actor.userId === userId)
+      throw new ForbiddenException(
+        'you cannot reset your own two-factor; ask another Super Admin',
+      );
+    const user = await this.mustExist(userId);
+    if (user.kind !== 'PORTAL')
+      throw new BadRequestException('candidates have no two-factor');
+    await this.prisma.db.credential.updateMany({
+      where: { userId },
+      data: {
+        totpSecret: null,
+        totpVerifiedAt: null,
+        totpFailures: 0,
+        totpLockedTil: null,
+      },
+    });
+    await this.prisma.db.totpEnrollToken.updateMany({
+      where: { userId, usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    await this.tokens.revokeAll(userId);
+    await this.audit.record({
+      actorType: 'user',
+      actorId: actor.userId,
+      action: 'user.totp_reset',
+      entity: 'User',
+      entityId: userId,
+    });
+    if (this.inviteEnabled() && user.email) {
+      await this.issueSetPasswordLink(userId);
+      return { invited: true };
+    }
+    // Development fallback, like the temporary password: no email to send.
+    return {
+      invited: false,
+      mfaEnrollmentToken: await this.auth.issueEnrollToken(userId),
+    };
   }
 
   async revokeRole(actor: AuthUser, userId: string, role: Role): Promise<void> {

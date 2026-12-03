@@ -88,22 +88,47 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/auth/totp/enroll',
     tag: 'auth',
-    summary: 'Start TOTP enrollment → otpauth URI',
+    summary:
+      'Start TOTP (re-)enrollment from a session → otpauth URI. Already enrolled: the current code is required (409 MFA_ALREADY_ENROLLED without it)',
+    body: c.TotpEnrollSchema,
+    response: c.TotpSecretSchema,
   },
   {
     method: 'post',
     path: '/auth/totp/activate',
     tag: 'auth',
-    summary: 'Prove TOTP possession — enforced at next login',
+    summary:
+      'Prove TOTP possession — ends all sessions; enforced at next login',
     body: c.TotpActivateSchema,
+  },
+  {
+    method: 'post',
+    path: '/auth/totp/enrollment/start',
+    tag: 'auth',
+    summary:
+      'Start TOTP enrollment without a session, with the token from password/set → otpauth URI',
+    public: true,
+    body: c.TotpEnrollmentStartSchema,
+    response: c.TotpSecretSchema,
+  },
+  {
+    method: 'post',
+    path: '/auth/totp/enrollment/complete',
+    tag: 'auth',
+    summary:
+      'Finish TOTP enrollment without a session: uses the token up; then log in with a code',
+    public: true,
+    body: c.TotpEnrollmentCompleteSchema,
   },
   {
     method: 'post',
     path: '/auth/password/set',
     tag: 'auth',
-    summary: 'Redeem single-use set-password link (invite/reset)',
+    summary:
+      'Redeem single-use set-password link (invite/reset). Returns a TOTP enrollment token for a head-office user with no authenticator',
     public: true,
     body: c.PasswordSetSchema,
+    response: c.PasswordSetResultSchema,
   },
   // ── User management ───────────────────────────────────────────────────────
   {
@@ -118,7 +143,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/identity/users/{id}/roles',
     tag: 'identity',
-    summary: 'Grant role',
+    summary:
+      'Grant role (granting a head-office role ends all sessions of that user)',
     permission: 'user_account:configure',
     body: c.GrantRoleSchema,
   },
@@ -143,6 +169,15 @@ export const ENDPOINTS: EndpointSpec[] = [
     tag: 'identity',
     summary: 'Admin password reset (temp password returned once)',
     permission: 'user_account:update',
+  },
+  {
+    method: 'post',
+    path: '/identity/users/{id}/totp/reset',
+    tag: 'identity',
+    summary:
+      'Lost device: clear the two-factor of a user, end their sessions, email a set-password link. Super Admin only; never your own',
+    permission: 'user_account:configure',
+    response: c.TotpResetResultSchema,
   },
   // ── Candidates ────────────────────────────────────────────────────────────
   {

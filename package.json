@@ -14,7 +14,9 @@
     "dev": "pnpm --filter api start:dev",
     "openapi:export": "pnpm --filter api openapi:export",
     "db:generate": "pnpm --filter @ursainyk/db generate",
-    "db:migrate": "pnpm --filter @ursainyk/db migrate:dev"
+    "db:migrate": "pnpm --filter @ursainyk/db migrate:dev",
+    "bootstrap:reference": "node packages/db/dist/cli.js reference",
+    "bootstrap:admin": "node packages/db/dist/cli.js admin"
   },
   "devDependencies": {
     "typescript": "~5.9.3"
