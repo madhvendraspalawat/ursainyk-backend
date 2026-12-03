@@ -10,7 +10,12 @@ import {
   type Db,
   type Verification,
 } from '@ursainyk/db';
-import { correctionDirection } from '@ursainyk/engine-billing';
+import {
+  correctionDirection,
+  ledgerKey,
+  positionOf,
+  reversalOf,
+} from '@ursainyk/engine-billing';
 import { AppModule } from '../src/app.module';
 import { Clock } from '../src/common/clock';
 import { ZodExceptionFilter } from '../src/zod-exception.filter';
@@ -394,4 +399,45 @@ export async function holdPeriodLock(
       await done;
     },
   };
+}
+
+/**
+ * Reverse the open billed head of a placement's month, written straight to
+ * the ledger: an invoice credit and, where a payout line exists, its
+ * clawback, in ONE insert statement as the ledger requires (ADR-0016). For
+ * tests of what READS the ledger; the credit-note API has its own suite.
+ */
+export async function seedReversal(
+  placementId: string,
+  period: string,
+): Promise<{ cycle: number }> {
+  const lines = await db().ledgerEntry.findMany({
+    where: { placementId, period },
+  });
+  const { cycle, open } = positionOf(lines);
+  if (!open) throw new Error('seedReversal: no open billed head to reverse');
+  const charges = lines.filter(
+    (l) =>
+      l.cycle === cycle &&
+      (l.kind === 'INVOICE_LINE' || l.kind === 'PAYOUT_LINE'),
+  );
+  await db().ledgerEntry.createMany({
+    data: charges
+      .sort((a) => (a.kind === 'INVOICE_LINE' ? -1 : 1))
+      .map((l) => {
+        const kind = reversalOf(l.kind as 'INVOICE_LINE' | 'PAYOUT_LINE');
+        return {
+          runId: l.runId,
+          period,
+          kind,
+          cycle,
+          amountPaise: -l.amountPaise,
+          orgId: l.orgId,
+          centreId: l.centreId,
+          placementId,
+          idempotencyKey: ledgerKey(period, placementId, kind, cycle),
+        };
+      }),
+  });
+  return { cycle };
 }

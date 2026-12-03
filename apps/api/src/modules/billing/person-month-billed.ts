@@ -1,19 +1,26 @@
 import type { Prisma } from '@ursainyk/db';
+import { positionOf } from '@ursainyk/engine-billing';
 
 /**
- * Has this placement's month been billed? True once ANY ledger line exists
- * for the pair. The single definition (ADR-0015): corrections ask it under
- * the period lock, so the answer cannot change while they act on it. Credit
- * notes will turn this into a net position; change it here only.
+ * Is this placement's month billed right now? True when it has an OPEN
+ * head: an invoice line whose cycle has not been credited (ADR-0016). A
+ * credited month is not billed, and can be billed again.
+ *
+ * The single definition (ADR-0015): corrections ask it under the period
+ * lock, so the answer cannot change while they act on it.
  */
 export async function personMonthBilled(
   tx: Prisma.TransactionClient,
   placementId: string,
   period: string,
 ): Promise<boolean> {
-  const line = await tx.ledgerEntry.findFirst({
-    where: { placementId, period },
-    select: { id: true },
+  const lines = await tx.ledgerEntry.findMany({
+    where: {
+      placementId,
+      period,
+      kind: { in: ['INVOICE_LINE', 'INVOICE_CREDIT'] },
+    },
+    select: { kind: true, cycle: true },
   });
-  return line !== null;
+  return positionOf(lines).open;
 }

@@ -17,3 +17,4 @@ One file per decision, numbered, never edited after acceptance — supersede wit
 - [ADR-0013](./0013-billing-line-uniqueness.md) — One ledger line per placement, period and kind; billing runs are additive
 - [ADR-0014](./0014-placement-uniqueness.md) — One placement per candidate and requirement; creating one is create-or-get
 - [ADR-0015](./0015-verification-corrections.md) — Verification facts are corrected by superseding facts; upward corrections need approval
+- [ADR-0016](./0016-reversals-and-billing-cycles.md) — Billed lines are undone by reversal lines; months are billed in cycles; projections are net

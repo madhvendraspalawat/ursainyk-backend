@@ -86,7 +86,7 @@ const document = {
   openapi: '3.1.0',
   info: {
     title: 'Ursainyk API',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
       'Nabhahita Phase 1 — candidates, ESM centres, contractors, review gate, matching, verification, billing. ' +
       'Authorization is role-based (see x-required-permission per operation); scoping (territory/org/own) is enforced server-side.',

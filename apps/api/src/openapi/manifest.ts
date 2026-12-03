@@ -488,17 +488,21 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'get',
     path: '/billing/invoices',
     tag: 'billing',
-    summary: 'Invoice projections (contractor: own org)',
+    summary:
+      'Invoice projections per contractor and month; totalPaise is net of credit notes (contractor: own org)',
     permission: 'invoice:read',
     query: c.LedgerQuerySchema,
+    response: c.InvoiceListResultSchema,
   },
   {
     method: 'get',
     path: '/payouts',
     tag: 'billing',
-    summary: 'Payout projections (ESM: own centres)',
+    summary:
+      'Payout projections per centre and month; totalPaise is net of clawbacks (ESM: own centres)',
     permission: 'payout:read',
     query: c.LedgerQuerySchema,
+    response: c.PayoutListResultSchema,
   },
   // ── Admin: centres / orgs ─────────────────────────────────────────────────
   {

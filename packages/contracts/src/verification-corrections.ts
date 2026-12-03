@@ -105,7 +105,7 @@ export const VerificationFactSchema = z.object({
   isCurrent: z.boolean(),
   /** The fact this one corrected, if any. */
   supersedesId: z.string().uuid().nullable(),
-  /** True once the person-month has any ledger line. */
+  /** True while the person-month has an uncredited invoice line. False again after a credit note. */
   billed: z.boolean(),
   /** Last India calendar date (YYYY-MM-DD) on which this period can be corrected. */
   correctableUntil: z.string(),
