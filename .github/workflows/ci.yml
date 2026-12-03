@@ -50,3 +50,74 @@ jobs:
       - run: pnpm --filter api test:e2e
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+
+  # The container images build, refuse to start without configuration, and
+  # start cleanly with it (ADR-0017). Nothing is pushed anywhere.
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build api, worker and migrate images
+        run: |
+          docker build --target api -t ursainyk-api:ci .
+          docker build --target worker -t ursainyk-worker:ci .
+          docker build --target migrate -t ursainyk-migrate:ci .
+      - name: Images run as a non-root user
+        run: |
+          test "$(docker run --rm --entrypoint id ursainyk-api:ci -u)" != "0"
+          test "$(docker run --rm --entrypoint id ursainyk-worker:ci -u)" != "0"
+      # A bare "exits non-zero" would also pass for a broken image, so check
+      # that it is the configuration check speaking, naming a variable.
+      - name: Refuses to start with no configuration
+        run: |
+          set +e
+          out=$(docker run --rm ursainyk-api:ci 2>&1); code=$?
+          echo "$out"
+          [ "$code" -ne 0 ] || { echo "api started with no configuration"; exit 1; }
+          echo "$out" | grep -q "JWT_ACCESS_SECRET is required" || { echo "api did not report its missing settings"; exit 1; }
+          out=$(docker run --rm ursainyk-worker:ci 2>&1); code=$?
+          echo "$out"
+          [ "$code" -ne 0 ] || { echo "worker started with no configuration"; exit 1; }
+          echo "$out" | grep -q "REDIS_URL is required" || { echo "worker did not report its missing settings"; exit 1; }
+      - name: Migrate and bootstrap from the migrate image
+        run: |
+          docker run --rm --network host -e DATABASE_URL ursainyk-migrate:ci
+          docker run --rm --network host -e DATABASE_URL ursainyk-migrate:ci pnpm bootstrap:reference
+      - name: Starts with configuration, answers health, stops on SIGTERM
+        run: |
+          docker run -d --name api --network host \
+            -e DATABASE_URL \
+            -e JWT_ACCESS_SECRET=ci-only-secret-0123456789-0123456789-0123456789 \
+            -e S3_BUCKET=ci-bucket -e S3_REGION=ap-south-1 \
+            -e PORTAL_BASE_URL=https://portal.ci.example \
+            -e MSG91_AUTH_KEY=ci -e MSG91_TEMPLATE_ID=ci \
+            -e CORS_ALLOWED_ORIGINS=https://portal.ci.example \
+            ursainyk-api:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3000/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker logs api
+          curl -fsS http://127.0.0.1:3000/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:3000/ready | grep -q '"status":"ok"'
+          start=$(date +%s)
+          docker stop -t 25 api
+          took=$(( $(date +%s) - start ))
+          echo "stopped in ${took}s"
+          # Well under the 25 s kill timeout: it handled SIGTERM itself.
+          [ "$took" -lt 10 ]
+          [ "$(docker inspect -f '{{.State.ExitCode}}' api)" = "0" ]
+

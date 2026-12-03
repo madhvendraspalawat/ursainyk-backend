@@ -5,6 +5,9 @@
   "description": "Pure billing/payout engine: verification results \u2192 invoice & payout lines (integer paise)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

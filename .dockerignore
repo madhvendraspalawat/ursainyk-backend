@@ -1,0 +1,27 @@
+# Keep the build context small and secrets out of every layer.
+.git
+.github
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+**/*.log
+packages/db/src/generated
+
+# Never in an image: local settings and credentials.
+.env
+.env.*
+!.env.example
+**/*.pem
+
+# Not part of the service.
+pitch-deck
+docs
+*.md
+!README.md
+apps/api/test
+packages/*/test
+.claude
+CLAUDE.md
+AGENTS.md
+.DS_Store

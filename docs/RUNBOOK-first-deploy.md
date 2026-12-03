@@ -12,6 +12,27 @@ The development seed (`pnpm --filter @ursainyk/db seed`) creates accounts with a
 - Email can be sent (SMTP host, user, password, from address).
 - Two people who will be the first Super Admins, each with a working mailbox and an authenticator app.
 
+## Images
+
+One `Dockerfile`, three targets:
+
+| Target | Runs as | For |
+|---|---|---|
+| `api` | application database role | the HTTP API |
+| `worker` | application database role | the queue workers |
+| `migrate` | database **owner** | one-off tasks: migrations and the bootstrap commands below |
+
+The `api` and `worker` images hold only production dependencies and compiled output, run as a non-root user, and have `NODE_ENV=production` built in. Point the container health check and the load balancer at `/health`. Give the API a stop timeout of at least 30 seconds and the worker more (120 seconds), so each can finish what is in flight on SIGTERM.
+
+With the `migrate` image, the commands in the steps below are run as, for example:
+
+```sh
+docker run --rm -e DATABASE_URL=… <migrate-image>                      # step 1
+docker run --rm -e DATABASE_URL=… <migrate-image> pnpm bootstrap:reference
+docker run --rm -e DATABASE_URL=… -e PORTAL_BASE_URL=… <migrate-image> \
+  pnpm bootstrap:admin --email … --name "…"
+```
+
 ## Order
 
 1. **Migrate**, as the database owner. A one-off task, never at container start:
