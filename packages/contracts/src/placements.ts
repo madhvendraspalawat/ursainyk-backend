@@ -41,6 +41,22 @@ export const SuggestionCreateSchema = z.object({
 });
 export type SuggestionCreate = z.infer<typeof SuggestionCreateSchema>;
 
+/** Result of accepting or dismissing a suggestion. */
+export const SuggestionDecisionResultSchema = z.object({
+  id: z.string().uuid(),
+  requirementId: z.string().uuid(),
+  candidateId: z.string().uuid(),
+  suggestedById: z.string().uuid(),
+  status: z.enum(['SUGGESTED', 'ACCEPTED', 'DISMISSED']),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  /** The placement an accept created or found for the pair; null on dismiss. */
+  placementId: z.string().uuid().nullable(),
+});
+export type SuggestionDecisionResult = z.infer<
+  typeof SuggestionDecisionResultSchema
+>;
+
 export const SuggestionListQuerySchema = z.object({
   requirementId: z.string().uuid().optional(),
   status: z.enum(['SUGGESTED', 'ACCEPTED', 'DISMISSED']).optional(),

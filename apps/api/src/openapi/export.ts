@@ -56,6 +56,17 @@ for (const e of ENDPOINTS) {
           content: { 'application/json': { schema: toSchema(e.response) } },
         }),
       },
+      ...Object.fromEntries(
+        (e.alsoSuccess ?? []).map((a) => [
+          String(a.status),
+          {
+            description: a.description,
+            ...(e.response && {
+              content: { 'application/json': { schema: toSchema(e.response) } },
+            }),
+          },
+        ]),
+      ),
       '400': { description: 'Validation failed (zod issues in body)' },
       '401': { description: 'Missing/invalid token, or TOTP required' },
       '403': { description: 'Role lacks the required permission' },
