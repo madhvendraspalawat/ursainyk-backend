@@ -1,6 +1,6 @@
 {
   "name": "@ursainyk/contracts",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "zod schemas shared by api and worker; source of the OpenAPI contract",
   "main": "dist/index.js",
