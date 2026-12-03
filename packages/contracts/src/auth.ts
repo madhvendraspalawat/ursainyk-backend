@@ -31,6 +31,33 @@ export const TotpActivateSchema = z.object({
 });
 export type TotpActivate = z.infer<typeof TotpActivateSchema>;
 
+/**
+ * Start (re-)enrolment from a session. `code` is the CURRENT authenticator
+ * code, required only when one is already enrolled (ADR-0018).
+ */
+export const TotpEnrollSchema = z.object({
+  code: z
+    .string()
+    .regex(/^\d{6}$/, 'code is 6 digits')
+    .optional(),
+});
+
+const EnrollmentTokenSchema = z.string().min(32).max(200);
+
+/** Enrol without a session, using the token returned by password/set. */
+export const TotpEnrollmentStartSchema = z.object({
+  enrollmentToken: EnrollmentTokenSchema,
+});
+export const TotpEnrollmentCompleteSchema = z.object({
+  enrollmentToken: EnrollmentTokenSchema,
+  code: z.string().regex(/^\d{6}$/, 'code is 6 digits'),
+});
+
+export const TotpSecretSchema = z.object({
+  secret: z.string(),
+  otpauthUri: z.string(),
+});
+
 export const RefreshSchema = z.object({
   refreshToken: z.string().min(32).max(512),
 });
@@ -41,6 +68,14 @@ export const PasswordSetSchema = z.object({
   newPassword: z.string().min(10).max(128),
 });
 export type PasswordSet = z.infer<typeof PasswordSetSchema>;
+
+export const PasswordSetResultSchema = z.object({
+  /**
+   * For a head-office user with no authenticator yet: a one-time token for
+   * /auth/totp/enrollment/start and /complete. Null for everyone else.
+   */
+  mfaEnrollmentToken: z.string().nullable(),
+});
 
 export const TokenPairSchema = z.object({
   accessToken: z.string(),

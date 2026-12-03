@@ -9,6 +9,9 @@ import {
   PasswordSetSchema,
   RefreshSchema,
   TotpActivateSchema,
+  TotpEnrollmentCompleteSchema,
+  TotpEnrollmentStartSchema,
+  TotpEnrollSchema,
 } from '@ursainyk/contracts';
 import { AuthService, OtpLimitException } from './auth.service';
 import { Public } from './public.decorator';
@@ -72,10 +75,29 @@ export class AuthController {
   @Public()
   @Throttle({ default: { ttl: 60_000, limit: 5 } })
   @Post('password/set')
-  @HttpCode(204)
-  async passwordSet(@Body() body: unknown) {
+  @HttpCode(200)
+  passwordSet(@Body() body: unknown) {
     const { token, newPassword } = PasswordSetSchema.parse(body);
-    await this.auth.passwordSet(token, newPassword);
+    return this.auth.passwordSet(token, newPassword);
+  }
+
+  /** Enrol an authenticator with the token from password/set (ADR-0018). */
+  @Public()
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
+  @Post('totp/enrollment/start')
+  @HttpCode(200)
+  enrollmentStart(@Body() body: unknown) {
+    const { enrollmentToken } = TotpEnrollmentStartSchema.parse(body);
+    return this.auth.enrollmentStart(enrollmentToken);
+  }
+
+  @Public()
+  @Throttle({ default: { ttl: 60_000, limit: 5 } })
+  @Post('totp/enrollment/complete')
+  @HttpCode(204)
+  async enrollmentComplete(@Body() body: unknown) {
+    const { enrollmentToken, code } = TotpEnrollmentCompleteSchema.parse(body);
+    await this.auth.enrollmentComplete(enrollmentToken, code);
   }
 
   @Post('password/change')
@@ -87,8 +109,10 @@ export class AuthController {
 
   @Post('totp/enroll')
   @HttpCode(200)
-  totpEnroll(@CurrentUser() user: AuthUser) {
-    return this.auth.totpEnroll(user.userId);
+  totpEnroll(@Body() body: unknown, @CurrentUser() user: AuthUser) {
+    // Body is optional: an empty request starts a first enrolment.
+    const { code } = TotpEnrollSchema.parse(body ?? {});
+    return this.auth.totpEnroll(user.userId, code);
   }
 
   @Post('totp/activate')

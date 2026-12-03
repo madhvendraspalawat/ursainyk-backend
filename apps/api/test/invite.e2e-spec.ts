@@ -36,10 +36,15 @@ describe('invite links (e2e)', () => {
     expect(link).toContain('http://portal.e2e.local/set-password?token=');
     const token = link.split('token=')[1];
 
-    await request(http)
+    const set = await request(http)
       .post('/auth/password/set')
       .send({ token, newPassword: `first-pass-${RUN}` })
-      .expect(204);
+      .expect(200);
+    // A head-office user with no authenticator also gets a one-time token to
+    // enrol one (ADR-0018; exercised in mfa.e2e-spec).
+    expect(
+      typeof (set.body as { mfaEnrollmentToken: unknown }).mfaEnrollmentToken,
+    ).toBe('string');
     await request(http)
       .post('/auth/password/set')
       .send({ token, newPassword: 'second-try-pw' })
