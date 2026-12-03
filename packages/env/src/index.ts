@@ -93,6 +93,11 @@ export interface WorkerEnv {
   msg91Notify: { authKey: string; templateId: string } | null;
   /** Where the broken-audit-chain alarm is sent. Always set in strict mode. */
   securityAlertEmail: string | null;
+  /**
+   * Portal origin. The worker builds the set-password link it emails, so
+   * the token never rests in the outbox or the queue. Always set in strict mode.
+   */
+  portalBaseUrl: string | null;
   /** Résumé parser key. Without it the deterministic stub runs: dev only. */
   geminiApiKey: string | null;
 }
@@ -288,21 +293,13 @@ export function loadApiEnv(env: RawEnv): ApiEnv {
       c.problems.push('JWT_ACCESS_SECRET must be at least 32 characters');
   }
 
-  const portalBaseUrl = c.requiredOrNull('PORTAL_BASE_URL');
-  if (portalBaseUrl)
-    c.url(
-      'PORTAL_BASE_URL',
-      portalBaseUrl,
-      c.strict ? ['https:'] : ['https:', 'http:'],
-    );
-
   const value: ApiEnv = {
     strict: c.strict,
     port: c.int('PORT', 3000, 1, 65535),
     databaseUrl: databaseUrl(c),
     jwtAccessSecret,
     s3: s3Env(c),
-    portalBaseUrl: portalBaseUrl ? portalBaseUrl.replace(/\/+$/, '') : null,
+    portalBaseUrl: portalBaseUrl(c),
     msg91: msg91(c, 'MSG91_TEMPLATE_ID'),
     smtpDisabled: c.devSwitch('SMTP_DISABLED'),
     throttleDisabled: c.devSwitch('THROTTLE_DISABLED'),
@@ -316,6 +313,14 @@ export function loadApiEnv(env: RawEnv): ApiEnv {
   if (c.strict && c.get('ADMIN_MFA_ENFORCE') === '0')
     c.problems.push('ADMIN_MFA_ENFORCE cannot be turned off');
   return c.done('api', value);
+}
+
+/** Portal origin, without a trailing slash. Required and https in strict mode. */
+function portalBaseUrl(c: Check): string | null {
+  const value = c.requiredOrNull('PORTAL_BASE_URL');
+  if (!value) return null;
+  c.url('PORTAL_BASE_URL', value, c.strict ? ['https:'] : ['https:', 'http:']);
+  return value.replace(/\/+$/, '');
 }
 
 export function loadWorkerEnv(env: RawEnv): WorkerEnv {
@@ -339,6 +344,7 @@ export function loadWorkerEnv(env: RawEnv): WorkerEnv {
     },
     msg91Notify: msg91(c, 'MSG91_NOTIFY_TEMPLATE_ID'),
     securityAlertEmail: c.requiredOrNull('SECURITY_ALERT_EMAIL'),
+    portalBaseUrl: portalBaseUrl(c),
     geminiApiKey: c.requiredOrNull('GEMINI_API_KEY'),
   };
   return c.done('worker', value);

@@ -53,6 +53,9 @@ importers:
       '@ursainyk/env':
         specifier: workspace:^
         version: link:../../packages/env
+      '@ursainyk/log':
+        specifier: workspace:^
+        version: link:../../packages/log
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser
@@ -180,6 +183,9 @@ importers:
       '@ursainyk/env':
         specifier: workspace:^
         version: link:../../packages/env
+      '@ursainyk/log':
+        specifier: workspace:^
+        version: link:../../packages/log
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser
@@ -299,6 +305,21 @@ importers:
       zod:
         specifier: ^4.4.3
         version: 4.4.3
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      '@ursainyk/config':
+        specifier: workspace:*
+        version: link:../config
+      tsx:
+        specifier: ^4.20.0
+        version: 4.23.12
+      typescript:
+        specifier: ~5.9.3
+        version: 5.9.3
+
+  packages/log:
     devDependencies:
       '@types/node':
         specifier: ^24.0.0

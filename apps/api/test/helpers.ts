@@ -6,6 +6,7 @@ import type { App } from 'supertest/types';
 import {
   createPrismaClient,
   lockPeriod,
+  mintSetPasswordToken,
   withGlobalScope,
   type Db,
   type Verification,
@@ -81,6 +82,26 @@ export async function teardown(app: INestApplication<App>): Promise<void> {
     await dbSingleton.$disconnect();
     dbSingleton = undefined;
   }
+}
+
+/**
+ * The token in the set-password email a user would receive.
+ *
+ * The API only asks for the email: the event carries the user id and
+ * nothing else (checked here, on every use), and the worker creates the
+ * token when it sends (ADR-0019). No worker runs in these tests, so this
+ * does what the worker does, with the same function.
+ */
+export async function emailedSetPasswordToken(userId: string): Promise<string> {
+  const row = await db().outbox.findFirstOrThrow({
+    where: {
+      eventType: 'user.invited',
+      payload: { path: ['userId'], equals: userId },
+    },
+    orderBy: { at: 'desc' },
+  });
+  expect(row.payload).toEqual({ userId });
+  return mintSetPasswordToken(db(), userId);
 }
 
 export const DEV_PASSWORD = 'dev-password-1';

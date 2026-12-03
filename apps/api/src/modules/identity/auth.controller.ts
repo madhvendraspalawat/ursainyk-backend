@@ -18,9 +18,8 @@ import { Public } from './public.decorator';
 import { CurrentUser, type AuthUser } from './auth-user';
 
 /**
- * Auth endpoints (ADR-0004). zod parses every body (CONTRIBUTING) —
- * ZodError → 400 via the app-level exception filter (Nest default 500 until
- * the error-handling workstream; acceptable for scaffold, TODO).
+ * Auth endpoints (ADR-0004). zod parses every body (CONTRIBUTING); a parse
+ * failure becomes a 400 in the application's exception filter.
  */
 @Controller('auth')
 export class AuthController {

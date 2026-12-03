@@ -219,16 +219,26 @@ export class AuthService {
       // Self-registration (OTP-first UX, ADR-0004): unknown phone becomes a
       // minimal candidate account; profile is completed by the candidates
       // module later. Response stays identical — anti-enumeration.
-      user = await this.prisma.db.user.create({
-        data: {
-          kind: 'CANDIDATE',
-          phone,
-          name: '',
-          credential: { create: {} },
-          roles: { create: [{ role: 'CANDIDATE' }] },
-        },
-        include: { credential: true },
-      });
+      try {
+        user = await this.prisma.db.user.create({
+          data: {
+            kind: 'CANDIDATE',
+            phone,
+            name: '',
+            credential: { create: {} },
+            roles: { create: [{ role: 'CANDIDATE' }] },
+          },
+          include: { credential: true },
+        });
+      } catch (e) {
+        // Two first requests for one new phone at the same moment: the
+        // other one created the account. Its code is the one that gets
+        // sent; this request answers exactly as if it had been swallowed
+        // by the resend wait. A public endpoint must not answer "already
+        // exists" for a phone number.
+        if ((e as { code?: string }).code === 'P2002') return;
+        throw e;
+      }
       await this.audit.record({
         actorType: 'user',
         actorId: user.id,

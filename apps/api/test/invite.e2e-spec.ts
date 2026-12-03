@@ -1,7 +1,14 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { createApp, db, login, RUN, teardown } from './helpers';
+import {
+  createApp,
+  db,
+  emailedSetPasswordToken,
+  login,
+  RUN,
+  teardown,
+} from './helpers';
 
 /** Production credential posture: invite links, never passwords in responses. */
 describe('invite links (e2e)', () => {
@@ -27,14 +34,11 @@ describe('invite links (e2e)', () => {
     expect(created.body.invited).toBe(true);
     expect(created.body.tempPassword).toBeUndefined();
 
-    // The raw token travels only in the outbox payload → email. Pull it there.
-    const outbox = await db().outbox.findFirst({
-      where: { eventType: 'user.invited' },
-      orderBy: { at: 'desc' },
-    });
-    const link = (outbox!.payload as { link: string }).link;
-    expect(link).toContain('http://portal.e2e.local/set-password?token=');
-    const token = link.split('token=')[1];
+    // The token exists only in the email: the outbox row carries the user
+    // id alone, and the worker creates the token when it sends.
+    const token = await emailedSetPasswordToken(
+      (created.body as { id: string }).id,
+    );
 
     const set = await request(http)
       .post('/auth/password/set')
@@ -58,7 +62,7 @@ describe('invite links (e2e)', () => {
 
   it('rejects expired tokens', async () => {
     const root = await login(app, 'root@dev.local');
-    await request(http)
+    const created = await request(http)
       .post('/identity/users')
       .set('authorization', `Bearer ${root}`)
       .send({
@@ -67,11 +71,9 @@ describe('invite links (e2e)', () => {
         roles: ['OPS'],
       })
       .expect(201);
-    const outbox = await db().outbox.findFirst({
-      where: { eventType: 'user.invited' },
-      orderBy: { at: 'desc' },
-    });
-    const token = (outbox!.payload as { link: string }).link.split('token=')[1];
+    const token = await emailedSetPasswordToken(
+      (created.body as { id: string }).id,
+    );
     await db().passwordSetToken.updateMany({
       where: { usedAt: null },
       data: { expiresAt: new Date(Date.now() - 1000) },

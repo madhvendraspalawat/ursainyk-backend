@@ -4,10 +4,14 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { bootstrapAdmin, bootstrapReference } from '@ursainyk/db';
-import { createApp, db, RUN, teardown } from './helpers';
+import {
+  createApp,
+  db,
+  emailedSetPasswordToken,
+  RUN,
+  teardown,
+} from './helpers';
 import { codeFor } from './seed-users';
-
-const PORTAL = 'http://portal.e2e.local';
 
 /**
  * Bringing up a real environment (docs/RUNBOOK-first-deploy.md): the dev
@@ -137,7 +141,6 @@ describe('production bootstrap (e2e)', () => {
         bootstrapAdmin(db(), {
           email,
           name: 'First Admin',
-          portalBaseUrl: PORTAL,
         }),
       ).rejects.toThrow(/a Super Admin already exists/);
       expect(await db().user.findUnique({ where: { email } })).toBeNull();
@@ -147,7 +150,6 @@ describe('production bootstrap (e2e)', () => {
       const result = await bootstrapAdmin(db(), {
         email: `  ${email.toUpperCase()}  `, // tidied
         name: 'First Admin',
-        portalBaseUrl: `${PORTAL}/`,
         additional: true,
       });
       expect(result.created).toBe(true);
@@ -170,18 +172,15 @@ describe('production bootstrap (e2e)', () => {
         .send({ email, password: 'anything-at-all-1' })
         .expect(401);
 
-      const outbox = await db().outbox.findFirstOrThrow({
-        where: {
-          eventType: 'user.invited',
-          payload: { path: ['userId'], equals: user.id },
-        },
-      });
-      const link = (outbox.payload as { link: string }).link;
-      expect(link.startsWith(`${PORTAL}/set-password?token=`)).toBe(true);
+      // No link exists yet: the worker creates the token when it sends.
+      expect(
+        await db().passwordSetToken.count({ where: { userId: user.id } }),
+      ).toBe(0);
+      const token = await emailedSetPasswordToken(user.id);
       const password = `first-admin-pw-${RUN}`;
       const set = await request(http)
         .post('/auth/password/set')
-        .send({ token: link.split('token=')[1], newPassword: password })
+        .send({ token, newPassword: password })
         .expect(200);
       const enrollmentToken = (set.body as { mfaEnrollmentToken: string })
         .mfaEnrollmentToken;
@@ -222,7 +221,6 @@ describe('production bootstrap (e2e)', () => {
       const again = await bootstrapAdmin(db(), {
         email,
         name: 'Someone Else',
-        portalBaseUrl: PORTAL,
         additional: true,
       });
       expect(again.created).toBe(false);
@@ -245,7 +243,6 @@ describe('production bootstrap (e2e)', () => {
           bootstrapAdmin(db(), {
             email: `no-template-${RUN}@e2e.local`,
             name: 'No Template',
-            portalBaseUrl: PORTAL,
             additional: true,
           }),
         ).rejects.toThrow(/invite email template is missing/);
@@ -292,25 +289,13 @@ describe('production bootstrap (e2e)', () => {
       expect(res.out).toMatch(/reference: \d+ template\(s\) created/);
     });
 
-    it('admin: needs its arguments and settings, and never prints a link or a token', () => {
+    it('admin: needs its arguments, and has no link or token to print', () => {
       expect(run(['admin'], { DATABASE_URL: url() }).code).toBe(1);
-      expect(
-        run(['admin', '--email', 'a@b.in', '--name', 'A'], {
-          DATABASE_URL: url(),
-        }).out,
-      ).toMatch(/PORTAL_BASE_URL is required/);
-      // Outside development the portal must be https.
-      expect(
-        run(['admin', '--email', 'a@b.in', '--name', 'A'], {
-          DATABASE_URL: url(),
-          PORTAL_BASE_URL: 'http://portal.example.in',
-        }).out,
-      ).toMatch(/must be https/);
 
       const email = `cli-admin-${RUN}@e2e.local`;
       const res = run(
         ['admin', '--email', email, '--name', 'CLI Admin', '--additional'],
-        { DATABASE_URL: url(), PORTAL_BASE_URL: 'https://portal.example.in' },
+        { DATABASE_URL: url() },
       );
       expect(res.code).toBe(0);
       expect(res.out).toMatch(/created Super Admin/);

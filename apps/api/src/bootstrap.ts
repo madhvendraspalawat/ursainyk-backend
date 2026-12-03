@@ -1,9 +1,11 @@
 import type { INestApplication } from '@nestjs/common';
+import { HttpAdapterHost } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import type { NextFunction, Request, Response } from 'express';
 import { APP_ENV, type ApiEnv } from './env/env.module';
-import { ZodExceptionFilter } from './zod-exception.filter';
+import { AllExceptionsFilter } from './observability/all-exceptions.filter';
+import { httpLogging } from './observability/http-logging';
 
 /**
  * Everything about the HTTP edge that is not a route: called by main.ts and
@@ -19,6 +21,10 @@ export function configureApp(app: INestApplication): void {
   // choose its own address with an X-Forwarded-For header, and with it
   // dodge every per-address rate limit.
   express.set('trust proxy', env.trustProxyHops);
+
+  // First, so every later middleware and every handler runs inside the
+  // request's context: request id, access log (ADR-0019).
+  app.use(httpLogging());
 
   // Security headers for a JSON API: nothing here is ever rendered, framed
   // or allowed to load anything.
@@ -55,7 +61,11 @@ export function configureApp(app: INestApplication): void {
     maxAge: 600,
   });
 
-  app.useGlobalFilters(new ZodExceptionFilter());
+  // The only exception filter: validation, duplicates, missing rows and
+  // the generic 500 are all decided in one place.
+  app.useGlobalFilters(
+    new AllExceptionsFilter(app.get(HttpAdapterHost).httpAdapter),
+  );
 
   // On SIGTERM: stop accepting, let in-flight requests finish, then release
   // the database (PrismaService.onApplicationShutdown). Without this Node,

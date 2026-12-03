@@ -4,8 +4,8 @@
 //   node packages/db/dist/cli.js reference [--billing-price-paise N --billing-esm-share-bp N]
 //   node packages/db/dist/cli.js admin --email <address> --name "<name>" [--additional]
 //
-// Reads DATABASE_URL, and PORTAL_BASE_URL for `admin`. Prints what it did.
-// Never prints a password, a token or a link.
+// Reads DATABASE_URL. Prints what it did. There is no password, token or
+// link to print: the worker creates the link when it sends the email.
 import { bootstrapAdmin, bootstrapReference } from './bootstrap';
 import { createPrismaClient } from './index';
 
@@ -52,20 +52,14 @@ async function main(): Promise<void> {
     const email = flag(args, 'email');
     const name = flag(args, 'name');
     if (!email || !name) throw new Error(USAGE);
-    const portalBaseUrl = process.env.PORTAL_BASE_URL;
-    if (!portalBaseUrl) throw new Error('PORTAL_BASE_URL is required');
-    const strict = process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test';
-    if (strict && !portalBaseUrl.startsWith('https://'))
-      throw new Error('PORTAL_BASE_URL must be https');
     const result = await bootstrapAdmin(db, {
       email,
       name,
-      portalBaseUrl,
       additional: args.includes('--additional'),
     });
     console.log(
       result.created
-        ? `admin: created Super Admin ${result.userId}. A set-password link is queued for their email; the worker sends it. The link is not shown here.`
+        ? `admin: created Super Admin ${result.userId}. A set-password email is queued; the worker creates the link and sends it.`
         : `admin: a user with that email already exists (${result.userId}); nothing changed.`,
     );
   } finally {

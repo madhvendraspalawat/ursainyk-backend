@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -48,19 +48,13 @@ export class UsersService {
     return !this.env.smtpDisabled && this.env.portalBaseUrl !== null;
   }
 
+  /**
+   * Ask for a set-password email. The event carries the user id and nothing
+   * else: the worker creates the token when it sends, so the token never
+   * rests in the outbox or the job queue (ADR-0019).
+   */
   private async issueSetPasswordLink(userId: string): Promise<void> {
-    const token = randomBytes(32).toString('base64url');
-    await this.prisma.db.passwordSetToken.create({
-      data: {
-        userId,
-        tokenHash: createHash('sha256').update(token).digest('hex'),
-        expiresAt: new Date(Date.now() + 48 * 3600 * 1000),
-      },
-    });
-    await this.outbox.emit('user.invited', {
-      userId,
-      link: `${this.env.portalBaseUrl}/set-password?token=${token}`,
-    });
+    await this.outbox.emit('user.invited', { userId });
   }
 
   async createPortalUser(

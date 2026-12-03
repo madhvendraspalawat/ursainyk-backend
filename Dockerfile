@@ -63,7 +63,7 @@ CMD ["node", "dist/main.js"]
 # would first try to prune the dev dependencies this image exists to carry.
 #   docker run --rm -e DATABASE_URL=… <image>                           # migrate deploy
 #   docker run --rm -e DATABASE_URL=… <image> node dist/cli.js reference
-#   docker run --rm -e DATABASE_URL=… -e PORTAL_BASE_URL=… <image> \
+#   docker run --rm -e DATABASE_URL=… <image> \
 #     node dist/cli.js admin --email … --name "…"
 FROM build AS migrate
 ENV NODE_ENV=production
