@@ -446,6 +446,16 @@ export const ENDPOINTS: EndpointSpec[] = [
     body: c.CorrectionRejectSchema,
     response: c.VerificationCorrectionSchema,
   },
+  {
+    method: 'post',
+    path: '/verification-corrections/{id}/dismiss',
+    tag: 'verification',
+    summary:
+      'Close a blocked (BLOCKED_BILLED) request without a credit note; note required. 409 CORRECTION_NOT_BLOCKED',
+    permission: 'credit_note:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.VerificationCorrectionSchema,
+  },
   // ── Scoring ───────────────────────────────────────────────────────────────
   {
     method: 'get',
@@ -503,6 +513,54 @@ export const ENDPOINTS: EndpointSpec[] = [
     permission: 'payout:read',
     query: c.LedgerQuerySchema,
     response: c.PayoutListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes',
+    tag: 'billing',
+    summary:
+      'Issue a credit note for a billed person-month (ADR-0016). Nothing changes until a second person approves it. Not bound by the 60-day correction window. 409 codes: PERSON_MONTH_NOT_BILLED, CREDIT_NOTE_ALREADY_PENDING, IDEMPOTENCY_KEY_REUSED. 503 PERIOD_BUSY: billing is running, retry',
+    permission: 'credit_note:create',
+    body: c.CreditNoteCreateSchema,
+    response: c.CreditNoteSchema,
+    responseDescription: 'Issued, waiting for approval',
+    successStatus: 201,
+    alsoSuccess: [
+      {
+        status: 200,
+        description:
+          'Replay of an earlier request with the same idempotencyKey',
+      },
+    ],
+  },
+  {
+    method: 'get',
+    path: '/credit-notes',
+    tag: 'billing',
+    summary: 'List credit notes (head-office roles only)',
+    permission: 'credit_note:read',
+    query: c.CreditNoteListQuerySchema,
+    response: c.CreditNoteListResultSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes/{id}/approve',
+    tag: 'billing',
+    summary:
+      'Approve a credit note: in one step the invoice line is reversed, the centre payout clawed back and the fact superseded with LEFT. 403 for the issuer, a member of the contractor or of the centre concerned, or the filer of the request it answers. 409 codes: CREDIT_NOTE_ALREADY_DECIDED, CREDIT_NOTE_STALE',
+    permission: 'credit_note:approve',
+    body: c.CorrectionApproveSchema,
+    response: c.CreditNoteSchema,
+  },
+  {
+    method: 'post',
+    path: '/credit-notes/{id}/reject',
+    tag: 'billing',
+    summary:
+      'Reject a pending credit note (note required); nothing is reversed',
+    permission: 'credit_note:approve',
+    body: c.CorrectionRejectSchema,
+    response: c.CreditNoteSchema,
   },
   // ── Admin: centres / orgs ─────────────────────────────────────────────────
   {

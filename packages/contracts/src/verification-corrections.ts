@@ -19,6 +19,10 @@ export const CORRECTION_STATUSES = [
   'APPROVED',
   'REJECTED',
   'BLOCKED_BILLED',
+  /** A blocked request resolved by an approved credit note (ADR-0016). */
+  'CREDITED',
+  /** A blocked request closed by head office without a credit. */
+  'DISMISSED',
 ] as const;
 
 export const VerificationCorrectionCreateSchema = z
@@ -81,7 +85,8 @@ export const VerificationCorrectionSchema = z.object({
   reasonCode: z.enum(CORRECTION_REASON_CODES),
   reason: z.string().nullable(),
   centreId: z.string().uuid().nullable(),
-  requestedById: z.string().uuid(),
+  /** Absent, for centre callers, on a correction that head office wrote through a credit note. */
+  requestedById: z.string().uuid().optional(),
   /** Present only for callers with platform-wide scope. */
   decidedById: z.string().uuid().nullable().optional(),
   decidedAt: z.string().nullable(),

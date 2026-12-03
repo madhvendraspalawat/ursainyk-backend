@@ -580,9 +580,14 @@ describe('verification corrections (e2e)', () => {
           (r) => r.centreId === centreId && r.direction === 'DOWN',
         ),
       ).toBe(true);
+      // Downward corrections by centres. The row a credit note writes is
+      // head office's own doing and is not counted here.
       expect(c.downwardByContractor.find((r) => r.orgId === orgId)!.count).toBe(
         await db().verificationCorrection.count({
-          where: { direction: 'DOWN' },
+          where: {
+            direction: 'DOWN',
+            NOT: { status: 'APPLIED', creditNoteId: { not: null } },
+          },
         }),
       );
       expect(c.approvalsByPair).toContainEqual(

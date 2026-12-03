@@ -8,6 +8,15 @@ import type { AuthUser } from '../identity/auth-user';
 const SPIKE_FACTOR = 3;
 const STALE_PENDING_DAYS = 14;
 const DAY_MS = 24 * 3600 * 1000;
+
+/**
+ * The correction row a credit note writes when approved is head office's
+ * own doing, and the centre's blocked request it answers is already
+ * counted: leave it out, or one event would count twice (ADR-0016).
+ */
+const NOT_CREDIT_NOTE_AUTHORED = {
+  NOT: { status: 'APPLIED', creditNoteId: { not: null } },
+} as const;
 const MASK_READS_PER_DAY_THRESHOLD = 20;
 
 /**
@@ -60,11 +69,15 @@ export class AnomaliesService {
         await Promise.all([
           tx.verificationCorrection.groupBy({
             by: ['centreId', 'direction', 'status'],
-            where: { createdAt: { gte: since } },
+            where: { createdAt: { gte: since }, ...NOT_CREDIT_NOTE_AUTHORED },
             _count: true,
           }),
           tx.verificationCorrection.findMany({
-            where: { createdAt: { gte: since }, direction: 'DOWN' },
+            where: {
+              createdAt: { gte: since },
+              direction: 'DOWN',
+              ...NOT_CREDIT_NOTE_AUTHORED,
+            },
             select: {
               placement: {
                 select: { requirement: { select: { orgId: true } } },
@@ -117,7 +130,40 @@ export class AnomaliesService {
         GROUP BY v.period
         ORDER BY v.period`;
 
+      // ADR-0016. A fact may not be LEFT while its person-month has an
+      // open billed head; the database refuses it. This counts any that
+      // exist anyway, so a breach of that rule cannot go unseen. Expect 0.
+      const [{ count: billedButLeft }] = await tx.$queryRaw<
+        { count: number }[]
+      >`
+        SELECT count(*)::int AS count
+        FROM "Verification" v
+        WHERE v.outcome = 'LEFT'
+          AND NOT EXISTS (
+            SELECT 1 FROM "Verification" s WHERE s."supersedesId" = v.id)
+          AND EXISTS (
+            SELECT 1 FROM "LedgerEntry" l
+            WHERE l."placementId" = v."placementId" AND l.period = v.period
+              AND l.kind = 'INVOICE_LINE'
+              AND NOT EXISTS (
+                SELECT 1 FROM "LedgerEntry" c
+                WHERE c."placementId" = l."placementId" AND c.period = l.period
+                  AND c.kind = 'INVOICE_CREDIT' AND c.cycle = l.cycle))`;
+      const staleCreditNotes = await tx.creditNote.count({
+        where: {
+          status: 'PENDING',
+          createdAt: { lt: new Date(Date.now() - STALE_PENDING_DAYS * DAY_MS) },
+        },
+      });
+
       return {
+        creditNotes: {
+          pendingOlderThanDays: {
+            days: STALE_PENDING_DAYS,
+            count: staleCreditNotes,
+          },
+          billedButLeft,
+        },
         byCentre: byCentre.map((r) => ({
           centreId: r.centreId,
           direction: r.direction,

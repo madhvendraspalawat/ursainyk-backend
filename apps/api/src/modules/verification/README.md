@@ -19,7 +19,7 @@ A wrong fact is corrected by a new fact that supersedes it (`revision`, `superse
 `POST /verifications/{id}/corrections` is the one write path. The server derives the direction from the engine's `isBillable()`:
 - **Down** (billable → LEFT) and **neutral** (ACTIVE ↔ WON_BACK): the centre alone, applied at once (201).
 - **Up** (LEFT → billable): recorded as PENDING (202); it takes effect when Finance, ESM Manager or Ops approves. The approver must be a different user and not a member of the centre that would be paid.
-- **Down on a billed person-month**: refused with 409 `PERSON_MONTH_BILLED`, and recorded as a `BLOCKED_BILLED` row for Finance. It needs a credit note, which does not exist yet.
+- **Down on a billed person-month**: refused with 409 `PERSON_MONTH_BILLED`, and recorded as a `BLOCKED_BILLED` row for Finance. It needs a credit note (ADR-0016, billing module): when one is approved the row becomes `CREDITED`; head office can also close it as `DISMISSED`.
 - A period can be corrected until 60 days after it ends (India time). The window binds when the centre files; approval may come later.
 
 Every attempt is a `VerificationCorrection` row, never deleted. The database refuses a superseding fact that has no applied or approved correction matching it, so the approval is not a service-only convention. Free text (`reason`, `decisionNote`) can be erased and is never written to audit rows or outbox events; the audit log carries the reason code.

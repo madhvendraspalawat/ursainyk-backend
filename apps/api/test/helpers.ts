@@ -330,6 +330,8 @@ export async function seedSupersedingFact(
 export async function seedPortalUser(opts: {
   roles: ('ESM_CENTRE' | 'FINANCE' | 'OPS' | 'ESM_MANAGER')[];
   centreId?: string;
+  /** Also make the user a member of this contractor org. */
+  orgId?: string;
 }): Promise<{ id: string; email: string }> {
   const n = String(++seedCounter).padStart(3, '0');
   const email = `e2e-${RUN}-${n}@dev.local`;
@@ -349,20 +351,30 @@ export async function seedPortalUser(opts: {
       ...(opts.centreId && {
         centreMemberships: { create: [{ centreId: opts.centreId }] },
       }),
+      ...(opts.orgId && {
+        contractorMemberships: { create: [{ orgId: opts.orgId }] },
+      }),
     },
   });
   return { id: user.id, email };
 }
 
-/** A second territory with its own centre, for cross-territory fences. */
-export async function seedOtherCentre(): Promise<{
+/**
+ * A second centre. By default in a territory of its own, for cross-territory
+ * fences; pass `territoryId` for a second centre working the SAME territory.
+ */
+export async function seedOtherCentre(
+  opts: { territoryId?: string } = {},
+): Promise<{
   territoryId: string;
   centreId: string;
 }> {
   const n = String(++seedCounter).padStart(3, '0');
-  const territory = await db().territory.create({
-    data: { code: `E2E-T-${RUN}-${n}`, name: `E2E Territory ${n}` },
-  });
+  const territory = opts.territoryId
+    ? { id: opts.territoryId }
+    : await db().territory.create({
+        data: { code: `E2E-T-${RUN}-${n}`, name: `E2E Territory ${n}` },
+      });
   const centre = await db().esmCentre.create({
     data: {
       code: `E2E-C-${RUN}-${n}`,
@@ -402,42 +414,96 @@ export async function holdPeriodLock(
 }
 
 /**
- * Reverse the open billed head of a placement's month, written straight to
- * the ledger: an invoice credit and, where a payout line exists, its
- * clawback, in ONE insert statement as the ledger requires (ADR-0016). For
- * tests of what READS the ledger; the credit-note API has its own suite.
+ * An APPROVED credit note for the open billed head of a placement's month,
+ * written straight to the database (issued by the seed Finance user,
+ * approved by the seed Ops user). Writes no ledger line and no fact.
  */
-export async function seedReversal(
+export async function seedApprovedCreditNote(
   placementId: string,
   period: string,
-): Promise<{ cycle: number }> {
+): Promise<{ creditNoteId: string; cycle: number }> {
   const lines = await db().ledgerEntry.findMany({
     where: { placementId, period },
   });
   const { cycle, open } = positionOf(lines);
-  if (!open) throw new Error('seedReversal: no open billed head to reverse');
-  const charges = lines.filter(
-    (l) =>
-      l.cycle === cycle &&
-      (l.kind === 'INVOICE_LINE' || l.kind === 'PAYOUT_LINE'),
+  if (!open) throw new Error('no open billed head to write a credit note for');
+  const invoice = lines.find(
+    (l) => l.cycle === cycle && l.kind === 'INVOICE_LINE',
+  )!;
+  const payout = lines.find(
+    (l) => l.cycle === cycle && l.kind === 'PAYOUT_LINE',
   );
-  await db().ledgerEntry.createMany({
-    data: charges
-      .sort((a) => (a.kind === 'INVOICE_LINE' ? -1 : 1))
-      .map((l) => {
-        const kind = reversalOf(l.kind as 'INVOICE_LINE' | 'PAYOUT_LINE');
-        return {
-          runId: l.runId,
-          period,
-          kind,
-          cycle,
-          amountPaise: -l.amountPaise,
-          orgId: l.orgId,
-          centreId: l.centreId,
-          placementId,
-          idempotencyKey: ledgerKey(period, placementId, kind, cycle),
-        };
-      }),
+  const [issuer, approver] = await Promise.all([
+    db().user.findUniqueOrThrow({ where: { email: 'finance@dev.local' } }),
+    db().user.findUniqueOrThrow({ where: { email: 'ops@dev.local' } }),
+  ]);
+  const n = String(++seedCounter).padStart(3, '0');
+  const note = await db().creditNote.create({
+    data: {
+      placementId,
+      period,
+      cycle,
+      expectedInvoicePaise: invoice.amountPaise,
+      expectedPayoutPaise: payout?.amountPaise ?? null,
+      reasonCode: 'DATA_ENTRY_ERROR',
+      issuedById: issuer.id,
+      idempotencyKey: `seed-cn-${RUN}-${n}`,
+      openKey: `cn:${placementId}:${period}`,
+    },
   });
-  return { cycle };
+  await db().creditNote.update({
+    where: { id: note.id },
+    data: {
+      status: 'APPROVED',
+      decidedById: approver.id,
+      decidedAt: new Date(),
+      openKey: null,
+    },
+  });
+  return { creditNoteId: note.id, cycle };
+}
+
+/**
+ * Reverse the open billed head of a placement's month, written straight to
+ * the database: an approved credit note, then the invoice credit and, where
+ * a payout line exists, its clawback, in ONE insert statement as the ledger
+ * requires (ADR-0016). Does not touch the verification fact. For tests of
+ * what READS the ledger; the credit-note API has its own suite.
+ */
+export async function seedReversal(
+  placementId: string,
+  period: string,
+): Promise<{ cycle: number; creditNoteId: string }> {
+  const { creditNoteId, cycle } = await seedApprovedCreditNote(
+    placementId,
+    period,
+  );
+  const charges = (
+    await db().ledgerEntry.findMany({
+      where: {
+        placementId,
+        period,
+        cycle,
+        kind: { in: ['INVOICE_LINE', 'PAYOUT_LINE'] },
+      },
+    })
+  ).sort((a) => (a.kind === 'INVOICE_LINE' ? -1 : 1));
+  await db().ledgerEntry.createMany({
+    data: charges.map((l) => {
+      const kind = reversalOf(l.kind as 'INVOICE_LINE' | 'PAYOUT_LINE');
+      return {
+        runId: l.runId,
+        period,
+        kind,
+        cycle,
+        amountPaise: -l.amountPaise,
+        orgId: l.orgId,
+        centreId: l.centreId,
+        placementId,
+        idempotencyKey: ledgerKey(period, placementId, kind, cycle),
+        creditNoteId,
+      };
+    }),
+  });
+  return { cycle, creditNoteId };
 }
