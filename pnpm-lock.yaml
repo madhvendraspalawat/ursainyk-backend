@@ -297,6 +297,25 @@ importers:
         specifier: ~5.9.3
         version: 5.9.3
 
+  packages/engine-learning:
+    dependencies:
+      '@ursainyk/engine-matching':
+        specifier: workspace:^
+        version: link:../engine-matching
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      '@ursainyk/config':
+        specifier: workspace:*
+        version: link:../config
+      tsx:
+        specifier: ^4.20.0
+        version: 4.23.12
+      typescript:
+        specifier: ~5.9.3
+        version: 5.9.3
+
   packages/engine-matching:
     dependencies:
       '@ursainyk/engine-billing':
