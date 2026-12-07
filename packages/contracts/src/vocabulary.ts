@@ -75,3 +75,17 @@ export const ROLE_CATEGORIES = [
   'OTHER',
 ] as const;
 export type RoleCategory = (typeof ROLE_CATEGORIES)[number];
+
+/** Why a centre (or Ops) dismissed a suggestion. Codes, so they can be counted. */
+export const DISMISS_REASONS = [
+  'NOT_INTERESTED',
+  'NOT_REACHABLE',
+  'ALREADY_EMPLOYED',
+  'LOCATION_TOO_FAR',
+  'SALARY_MISMATCH',
+  'SKILLS_MISMATCH',
+  'REQUIREMENT_FILLED',
+  'DUPLICATE',
+  'OTHER',
+] as const;
+export type DismissReason = (typeof DISMISS_REASONS)[number];

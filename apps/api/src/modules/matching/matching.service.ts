@@ -4,17 +4,21 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { SuggestionListQuery } from '@ursainyk/contracts';
+import type {
+  SuggestionDismiss,
+  SuggestionListQuery,
+} from '@ursainyk/contracts';
 import {
+  Prisma,
   withGlobalScope,
   withTerritoryScope,
   type MatchSuggestion,
-  type Prisma,
 } from '@ursainyk/db';
 import { scopeOf } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
 import { PlacementsService } from '../placements/placements.service';
+import { Clock } from '../../common/clock';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
 
@@ -34,11 +38,14 @@ export class MatchingService {
     private readonly audit: AuditService,
     private readonly decisions: DecisionService,
     private readonly placements: PlacementsService,
+    private readonly clock: Clock,
   ) {}
 
   /**
    * Ops proposes a pair. One row per pair: proposing it again returns the
-   * existing suggestion, whatever its status, and records nothing.
+   * existing suggestion and records nothing, unless that suggestion had
+   * lapsed or been withdrawn, in which case it is opened again. A decided
+   * suggestion (accepted or dismissed) stays decided.
    *
    * The pair must share a territory. A centre can only accept inside its own
    * territories (see accept), so a suggestion across territories, or for a
@@ -81,16 +88,45 @@ export class MatchingService {
 
       // ON CONFLICT DO NOTHING: `count` says whether THIS call created the
       // row, which an upsert cannot.
-      const { count } = await tx.matchSuggestion.createMany({
-        data: [{ requirementId, candidateId, suggestedById: actor.userId }],
+      const { count: created } = await tx.matchSuggestion.createMany({
+        data: [
+          {
+            requirementId,
+            candidateId,
+            suggestedById: actor.userId,
+            territoryId: requirement.territoryId,
+          },
+        ],
         skipDuplicates: true,
       });
+      // A lapsed or withdrawn suggestion is opened again as this person's
+      // proposal. The claim is conditional, so of two racing only one opens it.
+      const { count: reopened } =
+        created === 1
+          ? { count: 0 }
+          : await tx.matchSuggestion.updateMany({
+              where: {
+                requirementId,
+                candidateId,
+                status: { in: ['EXPIRED', 'WITHDRAWN'] },
+              },
+              data: {
+                status: 'SUGGESTED',
+                source: 'MANUAL',
+                suggestedById: actor.userId,
+                territoryId: requirement.territoryId,
+                rank: null,
+                expiresAt: null,
+                explanation: Prisma.DbNull,
+                withdrawReasonCode: null,
+              },
+            });
       const row = await tx.matchSuggestion.findUniqueOrThrow({
         where: { requirementId_candidateId: { requirementId, candidateId } },
       });
-      // Audit rows last, and only when something was created: they commit
-      // or roll back with the suggestion, and a repeat adds none.
-      if (count === 1) {
+      // Audit rows last, and only when this call proposed something: they
+      // commit or roll back with the suggestion, and a repeat adds none.
+      if (created === 1 || reopened === 1) {
         await this.audit.record(
           {
             actorType: 'user',
@@ -98,6 +134,7 @@ export class MatchingService {
             action: 'match.suggest',
             entity: 'MatchSuggestion',
             entityId: row.id,
+            ...(reopened === 1 && { data: { reopened: true } }),
           },
           tx,
         );
@@ -110,10 +147,15 @@ export class MatchingService {
     });
   }
 
-  decide(actor: AuthUser, id: string, decision: 'accept' | 'dismiss') {
+  decide(
+    actor: AuthUser,
+    id: string,
+    decision: 'accept' | 'dismiss',
+    why: SuggestionDismiss = {},
+  ) {
     return decision === 'accept'
       ? this.accept(actor, id)
-      : this.dismiss(actor, id);
+      : this.dismiss(actor, id, why);
   }
 
   /**
@@ -124,11 +166,13 @@ export class MatchingService {
    * a replay and returns the same result.
    */
   private async accept(actor: AuthUser, id: string): Promise<DecisionResult> {
-    // MatchSuggestion carries no row security; read it bare (no relations,
-    // which ARE row-secured) to learn the pair.
-    const suggestion = await this.prisma.db.matchSuggestion.findUnique({
-      where: { id },
-    });
+    // A short scoped read to learn the pair. Row security hides a suggestion
+    // outside the actor's territories, so that is a plain 404.
+    const suggestion = await withTerritoryScope(
+      this.prisma.db,
+      actor.territoryIds,
+      (tx) => tx.matchSuggestion.findUnique({ where: { id } }),
+    );
     if (!suggestion) throw new NotFoundException('suggestion not found');
     // Outside the transaction on purpose, see DecisionService.pseudonymFor.
     const subjectKey = await this.decisions.pseudonymFor(
@@ -154,7 +198,11 @@ export class MatchingService {
         // the loser re-evaluates the WHERE after the winner commits.
         const { count } = await tx.matchSuggestion.updateMany({
           where: { id, status: 'SUGGESTED' },
-          data: { status: 'ACCEPTED' },
+          data: {
+            status: 'ACCEPTED',
+            decidedById: actor.userId,
+            decidedAt: this.clock.now(),
+          },
         });
         const current = await tx.matchSuggestion.findUniqueOrThrow({
           where: { id },
@@ -201,9 +249,15 @@ export class MatchingService {
   /**
    * Dismiss stays on the global scope: Ops may dismiss and has no
    * territories. The conditional claim means a dismiss can never overwrite a
-   * suggestion that was accepted in the meantime.
+   * suggestion that was accepted in the meantime. The same person
+   * dismissing again is a replay: same result, nothing written, and the
+   * reason first given stands.
    */
-  private async dismiss(actor: AuthUser, id: string): Promise<DecisionResult> {
+  private async dismiss(
+    actor: AuthUser,
+    id: string,
+    why: SuggestionDismiss,
+  ): Promise<DecisionResult> {
     const suggestion = await withGlobalScope(this.prisma.db, (tx) =>
       tx.matchSuggestion.findUnique({
         where: { id },
@@ -226,15 +280,27 @@ export class MatchingService {
     return withGlobalScope(this.prisma.db, async (tx) => {
       const { count } = await tx.matchSuggestion.updateMany({
         where: { id, status: 'SUGGESTED' },
-        data: { status: 'DISMISSED' },
+        data: {
+          status: 'DISMISSED',
+          decidedById: actor.userId,
+          decidedAt: this.clock.now(),
+          dismissReasonCode: why.reasonCode ?? null,
+          dismissNote: why.note ?? null,
+        },
       });
       const current = await tx.matchSuggestion.findUniqueOrThrow({
         where: { id },
       });
-      if (count === 0)
+      if (count === 0) {
+        if (
+          current.status === 'DISMISSED' &&
+          current.decidedById === actor.userId
+        )
+          return { ...current, placementId: null };
         throw new BadRequestException(
           `already ${current.status.toLowerCase()}`,
         );
+      }
       await this.audit.record(
         {
           actorType: 'user',
@@ -242,6 +308,8 @@ export class MatchingService {
           action: 'match.dismiss',
           entity: 'MatchSuggestion',
           entityId: id,
+          // The code only: the note is free text and may identify someone.
+          ...(why.reasonCode && { data: { reasonCode: why.reasonCode } }),
         },
         tx,
       );
@@ -260,11 +328,12 @@ export class MatchingService {
       tx.matchSuggestion.findMany({
         where: {
           ...(q.requirementId && { requirementId: q.requirementId }),
-          ...(q.status && { status: q.status }),
+          // Lapsed and withdrawn suggestions are history: listed only
+          // when asked for by status.
+          status: q.status ?? { in: ['SUGGESTED', 'ACCEPTED', 'DISMISSED'] },
+          ...(q.source && { source: q.source }),
           ...(q.cursor && { id: { gt: q.cursor } }),
-          ...(territory && {
-            candidate: { territoryId: { in: actor.territoryIds } },
-          }),
+          ...(territory && { territoryId: { in: actor.territoryIds } }),
         },
         orderBy: { id: 'asc' },
         take: q.limit,
@@ -312,7 +381,14 @@ export class MatchingService {
         subjectId: suggestion.candidateId,
         actorRole: actor.roles[0],
         actorId: actor.userId,
-        context: { requirementId: suggestion.requirementId },
+        context: {
+          requirementId: suggestion.requirementId,
+          source: suggestion.source,
+          ...(suggestion.rank !== null && { rank: suggestion.rank }),
+          ...(suggestion.dismissReasonCode && {
+            reasonCode: suggestion.dismissReasonCode,
+          }),
+        },
         label,
         consentBasis: 'consent:v1',
       },

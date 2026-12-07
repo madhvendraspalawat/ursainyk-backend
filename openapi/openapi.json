@@ -2492,7 +2492,7 @@
         "tags": [
           "matching"
         ],
-        "summary": "List suggestions (cursor-paginated: items, nextCursor)",
+        "summary": "List suggestions (cursor-paginated: items, nextCursor). Open and decided ones by default; EXPIRED and WITHDRAWN only when asked for by status",
         "operationId": "get_matching_suggestions",
         "security": [
           {
@@ -2519,7 +2519,21 @@
               "enum": [
                 "SUGGESTED",
                 "ACCEPTED",
-                "DISMISSED"
+                "DISMISSED",
+                "EXPIRED",
+                "WITHDRAWN"
+              ]
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "MANUAL",
+                "AUTO"
               ]
             }
           },
@@ -2618,7 +2632,110 @@
                       "enum": [
                         "SUGGESTED",
                         "ACCEPTED",
-                        "DISMISSED"
+                        "DISMISSED",
+                        "EXPIRED",
+                        "WITHDRAWN"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "MANUAL",
+                        "AUTO"
+                      ]
+                    },
+                    "territoryId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "rank": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "expiresAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "explanation": {
+                      "anyOf": [
+                        {},
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decidedById": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decidedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "dismissReasonCode": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "dismissNote": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "withdrawReasonCode": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "createdAt": {
@@ -2646,6 +2763,16 @@
                     "candidateId",
                     "suggestedById",
                     "status",
+                    "source",
+                    "territoryId",
+                    "rank",
+                    "expiresAt",
+                    "explanation",
+                    "decidedById",
+                    "decidedAt",
+                    "dismissReasonCode",
+                    "dismissNote",
+                    "withdrawReasonCode",
                     "createdAt",
                     "updatedAt",
                     "placementId"
@@ -2673,7 +2800,7 @@
         "tags": [
           "matching"
         ],
-        "summary": "ESM dismisses (400 if already accepted or dismissed)",
+        "summary": "Dismiss, optionally saying why (reasonCode, note). The same person dismissing again gets the same result; otherwise 400 if it is no longer open",
         "operationId": "post_matching_suggestions_id_dismiss",
         "security": [
           {
@@ -2724,7 +2851,110 @@
                       "enum": [
                         "SUGGESTED",
                         "ACCEPTED",
-                        "DISMISSED"
+                        "DISMISSED",
+                        "EXPIRED",
+                        "WITHDRAWN"
+                      ]
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "MANUAL",
+                        "AUTO"
+                      ]
+                    },
+                    "territoryId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "rank": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "expiresAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "explanation": {
+                      "anyOf": [
+                        {},
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decidedById": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "decidedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "dismissReasonCode": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "dismissNote": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "withdrawReasonCode": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "createdAt": {
@@ -2752,6 +2982,16 @@
                     "candidateId",
                     "suggestedById",
                     "status",
+                    "source",
+                    "territoryId",
+                    "rank",
+                    "expiresAt",
+                    "explanation",
+                    "decidedById",
+                    "decidedAt",
+                    "dismissReasonCode",
+                    "dismissNote",
+                    "withdrawReasonCode",
                     "createdAt",
                     "updatedAt",
                     "placementId"
@@ -2771,7 +3011,40 @@
             "description": "Role lacks the required permission"
           }
         },
-        "x-required-permission": "match_suggestion:update"
+        "x-required-permission": "match_suggestion:update",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "reasonCode": {
+                    "type": "string",
+                    "enum": [
+                      "NOT_INTERESTED",
+                      "NOT_REACHABLE",
+                      "ALREADY_EMPLOYED",
+                      "LOCATION_TOO_FAR",
+                      "SALARY_MISMATCH",
+                      "SKILLS_MISMATCH",
+                      "REQUIREMENT_FILLED",
+                      "DUPLICATE",
+                      "OTHER"
+                    ]
+                  },
+                  "note": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
       }
     },
     "/matching/overview": {

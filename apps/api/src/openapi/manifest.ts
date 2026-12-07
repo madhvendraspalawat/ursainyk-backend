@@ -365,7 +365,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'get',
     path: '/matching/suggestions',
     tag: 'matching',
-    summary: 'List suggestions (cursor-paginated: items, nextCursor)',
+    summary:
+      'List suggestions (cursor-paginated: items, nextCursor). Open and decided ones by default; EXPIRED and WITHDRAWN only when asked for by status',
     permission: 'match_suggestion:read',
     query: c.SuggestionListQuerySchema,
   },
@@ -383,8 +384,10 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/matching/suggestions/{id}/dismiss',
     tag: 'matching',
-    summary: 'ESM dismisses (400 if already accepted or dismissed)',
+    summary:
+      'Dismiss, optionally saying why (reasonCode, note). The same person dismissing again gets the same result; otherwise 400 if it is no longer open',
     permission: 'match_suggestion:update',
+    body: c.SuggestionDismissSchema,
     response: c.SuggestionDecisionResultSchema,
     successStatus: 201,
   },

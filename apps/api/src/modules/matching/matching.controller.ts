@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import {
   SuggestionCreateSchema,
+  SuggestionDismissSchema,
   SuggestionListQuerySchema,
 } from '@ursainyk/contracts';
 import { z } from 'zod';
@@ -35,8 +36,17 @@ export class MatchingController {
 
   @Post('suggestions/:id/dismiss')
   @Require('match_suggestion:update')
-  dismiss(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
-    return this.matching.decide(actor, IdSchema.parse(id), 'dismiss');
+  dismiss(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.matching.decide(
+      actor,
+      IdSchema.parse(id),
+      'dismiss',
+      SuggestionDismissSchema.parse(body ?? {}),
+    );
   }
 
   @Get('overview')

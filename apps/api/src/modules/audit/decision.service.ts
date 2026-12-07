@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma, type DecisionType } from '@ursainyk/db';
+import { Prisma, withGlobalScope, type DecisionType } from '@ursainyk/db';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from './audit.service';
 
@@ -101,6 +101,15 @@ export class DecisionService {
     subjectId: string,
     requestedBy: string,
   ): Promise<number> {
+    // Free text written about the person outside the decision rows.
+    if (subjectType === 'candidate')
+      await withGlobalScope(this.prisma.db, (tx) =>
+        tx.matchSuggestion.updateMany({
+          where: { candidateId: subjectId, dismissNote: { not: null } },
+          data: { dismissNote: null },
+        }),
+      );
+
     const pseudonym = await this.prisma.db.subjectPseudonym.findUnique({
       where: { subjectType_subjectId: { subjectType, subjectId } },
     });

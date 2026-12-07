@@ -1,5 +1,6 @@
 // Placement pipeline + verification + matching schemas. zod at every boundary.
 import { z } from 'zod';
+import { DISMISS_REASONS } from './vocabulary';
 import { PeriodSchema } from './period';
 
 export const PLACEMENT_STAGES = ['MET', 'SUITABLE', 'CALLBACK', 'PLACED', 'JOINED'] as const;
@@ -51,13 +52,41 @@ export const SuggestionCreateSchema = z.object({
 });
 export type SuggestionCreate = z.infer<typeof SuggestionCreateSchema>;
 
+export const SUGGESTION_STATUSES = [
+  'SUGGESTED',
+  'ACCEPTED',
+  'DISMISSED',
+  'EXPIRED',
+  'WITHDRAWN',
+] as const;
+export const SUGGESTION_SOURCES = ['MANUAL', 'AUTO'] as const;
+
+/** Dismissing may say why. Both fields are optional. */
+export const SuggestionDismissSchema = z.object({
+  reasonCode: z.enum(DISMISS_REASONS).optional(),
+  /** Free text; erasable. Do not put identifying details here. */
+  note: z.string().min(3).max(500).optional(),
+});
+export type SuggestionDismiss = z.infer<typeof SuggestionDismissSchema>;
+
 /** Result of accepting or dismissing a suggestion. */
 export const SuggestionDecisionResultSchema = z.object({
   id: z.string().uuid(),
   requirementId: z.string().uuid(),
   candidateId: z.string().uuid(),
   suggestedById: z.string().uuid(),
-  status: z.enum(['SUGGESTED', 'ACCEPTED', 'DISMISSED']),
+  status: z.enum(SUGGESTION_STATUSES),
+  source: z.enum(SUGGESTION_SOURCES),
+  territoryId: z.string().uuid().nullable(),
+  rank: z.number().int().nullable(),
+  expiresAt: z.string().nullable(),
+  /** Reason codes shown with a suggestion from the matcher. */
+  explanation: z.unknown().nullable(),
+  decidedById: z.string().uuid().nullable(),
+  decidedAt: z.string().nullable(),
+  dismissReasonCode: z.string().nullable(),
+  dismissNote: z.string().nullable(),
+  withdrawReasonCode: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
   /** The placement an accept created or found for the pair; null on dismiss. */
@@ -69,7 +98,12 @@ export type SuggestionDecisionResult = z.infer<
 
 export const SuggestionListQuerySchema = z.object({
   requirementId: z.string().uuid().optional(),
-  status: z.enum(['SUGGESTED', 'ACCEPTED', 'DISMISSED']).optional(),
+  /**
+   * Without it the list holds open and decided suggestions. Lapsed and
+   * withdrawn ones are returned only when asked for by status.
+   */
+  status: z.enum(SUGGESTION_STATUSES).optional(),
+  source: z.enum(SUGGESTION_SOURCES).optional(),
   /** `nextCursor` of the previous page. */
   cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),

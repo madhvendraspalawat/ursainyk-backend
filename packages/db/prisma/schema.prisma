@@ -452,6 +452,17 @@ enum SuggestionStatus {
   SUGGESTED
   ACCEPTED
   DISMISSED
+  /// Nobody decided before it lapsed. May be suggested again.
+  EXPIRED
+  /// Taken back because it can no longer be acted on (the requirement closed,
+  /// the candidate was placed). May be suggested again.
+  WITHDRAWN
+}
+
+/// Who proposed the pair: a person (Ops) or the matcher (ADR-0021).
+enum SuggestionSource {
+  MANUAL
+  AUTO
 }
 
 /// Ops suggests (placement:read only per matrix); ESM accepts → Placement.
@@ -464,10 +475,29 @@ model MatchSuggestion {
   candidate     Candidate        @relation(fields: [candidateId], references: [id])
   suggestedById String
   status        SuggestionStatus @default(SUGGESTED)
+  /// The pair's territory (a pair always shares one). Row security is keyed
+  /// on it (ADR-0007). Null only on rows from before the rule, withdrawn.
+  territoryId   String?
+  source        SuggestionSource @default(MANUAL)
+  /// Position in the list the matcher showed. Null for a manual suggestion.
+  rank          Int?
+  /// When an undecided suggestion lapses. Null = never (manual).
+  expiresAt     DateTime?
+  /// Reason codes shown with the suggestion. Codes only, no personal data.
+  explanation   Json?
+  /// Who accepted or dismissed it, and when.
+  decidedById   String?
+  decidedAt     DateTime?
+  /// Why it was dismissed: a fixed code, and an optional erasable note.
+  dismissReasonCode  String?
+  dismissNote        String?
+  /// Why it was withdrawn: a fixed code.
+  withdrawReasonCode String?
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
 
   @@unique([requirementId, candidateId])
+  @@index([territoryId, status])
 }
 
 // ── Placements (ESM pipeline) ───────────────────────────────────────────────
