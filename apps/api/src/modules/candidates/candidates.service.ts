@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -10,6 +11,8 @@ import type {
   WalkInCandidate,
 } from '@ursainyk/contracts';
 import {
+  lockIntakePhone,
+  Prisma,
   withGlobalScope,
   withTerritoryScope,
   type Candidate,
@@ -19,6 +22,27 @@ import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
+
+/**
+ * 409 for a walk-in whose phone already has a profile. `existing` lists the
+ * profiles the centre can see (its own territory); `registeredInApp` says
+ * the phone's owner also has a profile from the app, which the centre cannot
+ * see until it is approved into a territory.
+ */
+function phoneInUse(
+  existing: { id: string; name: string; status: string }[],
+  registeredInApp: boolean,
+): ConflictException {
+  return new ConflictException({
+    statusCode: 409,
+    error: 'Conflict',
+    code: 'CANDIDATE_PHONE_IN_USE',
+    message:
+      'this phone already has a profile: open it, or confirm that this is a different person',
+    existing,
+    registeredInApp,
+  });
+}
 
 /**
  * Candidate intake (Phase 1). Scoping follows ADR-0007 twice over:
@@ -113,37 +137,75 @@ export class CandidatesService {
     if (!actor.territoryIds.includes(input.territoryId))
       throw new ForbiddenException('territory outside your centre scope');
 
-    const { phone, territoryId, ...fields } = input;
-    const created = await withTerritoryScope(
-      this.prisma.db,
-      actor.territoryIds,
-      async (tx) => {
-        // Link an existing app account with this phone, if any.
-        const account = await tx.user.findUnique({ where: { phone } });
-        const linkedUserId =
-          account?.kind === 'CANDIDATE' &&
-          !(await tx.candidate.findUnique({ where: { userId: account.id } }))
-            ? account.id
-            : null;
-        return tx.candidate.create({
-          data: {
-            ...fields,
-            phone,
-            territoryId,
-            userId: linkedUserId,
-            centreId: await this.centreForTerritory(tx, actor, territoryId),
-            createdById: actor.userId,
-            status: 'PENDING_REVIEW', // centre completed intake — straight to the gate
-          },
-        });
-      },
-    );
+    const { phone, territoryId, confirmDifferentPerson, ...fields } = input;
+
+    // The phone's app account and its profile, if any. Read under the global
+    // scope: a profile registered in the app has no territory until it is
+    // approved, so the centre's own scope cannot see it.
+    const account = await withGlobalScope(this.prisma.db, async (tx) => {
+      const user = await tx.user.findUnique({ where: { phone } });
+      if (user?.kind !== 'CANDIDATE') return null;
+      const profile = await tx.candidate.findUnique({
+        where: { userId: user.id },
+        select: { id: true, status: true },
+      });
+      return { userId: user.id, profile };
+    });
+
+    let shared = 0;
+    let created: Candidate;
+    try {
+      created = await withTerritoryScope(
+        this.prisma.db,
+        actor.territoryIds,
+        async (tx) => {
+          await lockIntakePhone(tx, phone);
+          // A rejected profile does not hold the phone: the same person may
+          // be taken in again.
+          const existing = await tx.candidate.findMany({
+            where: { phone, territoryId, status: { not: 'REJECTED' } },
+            select: { id: true, name: true, status: true },
+            orderBy: { createdAt: 'asc' },
+            take: 10,
+          });
+          const registeredInApp =
+            !!account?.profile &&
+            account.profile.status !== 'REJECTED' &&
+            !existing.some((c) => c.id === account.profile?.id);
+          shared = existing.length + (registeredInApp ? 1 : 0);
+          if (shared > 0 && !confirmDifferentPerson)
+            throw phoneInUse(existing, registeredInApp);
+          return tx.candidate.create({
+            data: {
+              ...fields,
+              phone,
+              territoryId,
+              // Link the phone's app account when it has no profile yet.
+              userId: account && !account.profile ? account.userId : null,
+              centreId: await this.centreForTerritory(tx, actor, territoryId),
+              createdById: actor.userId,
+              status: 'PENDING_REVIEW', // centre completed intake — straight to the gate
+            },
+          });
+        },
+      );
+    } catch (e) {
+      // The account got a profile between the read above and the insert.
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      )
+        throw phoneInUse([], true);
+      throw e;
+    }
     await this.audit.record({
       actorType: 'user',
       actorId: actor.userId,
       action: 'candidate.walk_in_create',
       entity: 'Candidate',
       entityId: created.id,
+      // Counts only: the phone itself never enters the audit log.
+      ...(shared > 0 && { data: { confirmedDifferentPerson: true, shared } }),
     });
     await this.outbox.emit('candidate.submitted', { candidateId: created.id });
     return created;

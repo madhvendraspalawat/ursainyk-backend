@@ -28,6 +28,12 @@ export const WalkInCandidateSchema = CandidateSelfUpdateSchema.extend({
   name: z.string().min(1).max(120),
   phone: PhoneSchema,
   territoryId: z.string().uuid(),
+  /**
+   * Set after the centre has seen that the phone already has a profile and
+   * confirms this is another person (a relative sharing the phone). Without
+   * it, intake refuses a phone that is already in use.
+   */
+  confirmDifferentPerson: z.boolean().optional(),
 });
 export type WalkInCandidate = z.infer<typeof WalkInCandidateSchema>;
 
