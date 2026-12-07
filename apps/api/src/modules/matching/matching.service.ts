@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -35,12 +36,25 @@ export class MatchingService {
     private readonly placements: PlacementsService,
   ) {}
 
+  /**
+   * Ops proposes a pair. One row per pair: proposing it again returns the
+   * existing suggestion, whatever its status, and records nothing.
+   *
+   * The pair must share a territory. A centre can only accept inside its own
+   * territories (see accept), so a suggestion across territories, or for a
+   * candidate or requirement that has none, could never be acted on.
+   */
   async suggest(
     actor: AuthUser,
     requirementId: string,
     candidateId: string,
   ): Promise<MatchSuggestion> {
-    const row = await withGlobalScope(this.prisma.db, async (tx) => {
+    // Outside the transaction on purpose, see DecisionService.pseudonymFor.
+    const subjectKey = await this.decisions.pseudonymFor(
+      'candidate',
+      candidateId,
+    );
+    return withGlobalScope(this.prisma.db, async (tx) => {
       const [requirement, candidate] = await Promise.all([
         tx.requirement.findFirst({
           where: { id: requirementId, status: 'OPEN' },
@@ -53,21 +67,47 @@ export class MatchingService {
         throw new NotFoundException('open requirement not found');
       if (!candidate)
         throw new NotFoundException('approved candidate not found');
-      return tx.matchSuggestion.upsert({
-        where: { requirementId_candidateId: { requirementId, candidateId } },
-        update: {},
-        create: { requirementId, candidateId, suggestedById: actor.userId },
+      if (
+        !requirement.territoryId ||
+        requirement.territoryId !== candidate.territoryId
+      )
+        throw new ConflictException({
+          statusCode: 409,
+          error: 'Conflict',
+          code: 'TERRITORY_MISMATCH',
+          message:
+            'the candidate and the requirement must be in the same territory',
+        });
+
+      // ON CONFLICT DO NOTHING: `count` says whether THIS call created the
+      // row, which an upsert cannot.
+      const { count } = await tx.matchSuggestion.createMany({
+        data: [{ requirementId, candidateId, suggestedById: actor.userId }],
+        skipDuplicates: true,
       });
+      const row = await tx.matchSuggestion.findUniqueOrThrow({
+        where: { requirementId_candidateId: { requirementId, candidateId } },
+      });
+      // Audit rows last, and only when something was created: they commit
+      // or roll back with the suggestion, and a repeat adds none.
+      if (count === 1) {
+        await this.audit.record(
+          {
+            actorType: 'user',
+            actorId: actor.userId,
+            action: 'match.suggest',
+            entity: 'MatchSuggestion',
+            entityId: row.id,
+          },
+          tx,
+        );
+        await this.recordMatchingDecision(actor, row, 'suggested', {
+          tx,
+          subjectKey,
+        });
+      }
+      return row;
     });
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action: 'match.suggest',
-      entity: 'MatchSuggestion',
-      entityId: row.id,
-    });
-    await this.recordMatchingDecision(actor, row, 'suggested');
-    return row;
   }
 
   decide(actor: AuthUser, id: string, decision: 'accept' | 'dismiss') {
@@ -214,34 +254,28 @@ export class MatchingService {
   }
 
   async list(actor: AuthUser, q: SuggestionListQuery) {
-    const territoryFence =
-      scopeOf(actor.roles, 'match_suggestion', 'read') === 'territory'
-        ? { candidate: { territoryId: { in: actor.territoryIds } } }
-        : {};
-    const rows = await (scopeOf(actor.roles, 'match_suggestion', 'read') ===
-    'territory'
-      ? withTerritoryScope(this.prisma.db, actor.territoryIds, (tx) =>
-          tx.matchSuggestion.findMany({
-            where: {
-              ...(q.requirementId && { requirementId: q.requirementId }),
-              ...(q.status && { status: q.status }),
-              ...territoryFence,
-            },
-            orderBy: { id: 'asc' },
-            take: q.limit,
+    const territory =
+      scopeOf(actor.roles, 'match_suggestion', 'read') === 'territory';
+    const find = (tx: Prisma.TransactionClient) =>
+      tx.matchSuggestion.findMany({
+        where: {
+          ...(q.requirementId && { requirementId: q.requirementId }),
+          ...(q.status && { status: q.status }),
+          ...(q.cursor && { id: { gt: q.cursor } }),
+          ...(territory && {
+            candidate: { territoryId: { in: actor.territoryIds } },
           }),
-        )
-      : withGlobalScope(this.prisma.db, (tx) =>
-          tx.matchSuggestion.findMany({
-            where: {
-              ...(q.requirementId && { requirementId: q.requirementId }),
-              ...(q.status && { status: q.status }),
-            },
-            orderBy: { id: 'asc' },
-            take: q.limit,
-          }),
-        ));
-    return { items: rows };
+        },
+        orderBy: { id: 'asc' },
+        take: q.limit,
+      });
+    const rows = await (territory
+      ? withTerritoryScope(this.prisma.db, actor.territoryIds, find)
+      : withGlobalScope(this.prisma.db, find));
+    return {
+      items: rows,
+      nextCursor: rows.length === q.limit ? rows[rows.length - 1].id : null,
+    };
   }
 
   /** Territory-level counts: open demand vs approved supply — Ops overview. */
