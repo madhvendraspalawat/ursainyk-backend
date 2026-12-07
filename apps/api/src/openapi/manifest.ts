@@ -355,7 +355,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/matching/suggestions',
     tag: 'matching',
-    summary: 'Ops suggests candidate×requirement (training capture)',
+    summary:
+      'Ops suggests candidate×requirement (training capture). One per pair: repeating it returns the existing suggestion. The pair must share a territory (409 TERRITORY_MISMATCH)',
     permission: 'match_suggestion:create',
     body: c.SuggestionCreateSchema,
   },
@@ -363,7 +364,7 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'get',
     path: '/matching/suggestions',
     tag: 'matching',
-    summary: 'List suggestions',
+    summary: 'List suggestions (cursor-paginated: items, nextCursor)',
     permission: 'match_suggestion:read',
     query: c.SuggestionListQuerySchema,
   },
