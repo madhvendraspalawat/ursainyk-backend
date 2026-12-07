@@ -67,6 +67,18 @@ interface Row {
   ruleScore: number;
   /** For "one profile per phone in a slate" only. Never logged or scored. */
   phone: string;
+  /** False once the person's matching data has been erased. */
+  learnable: boolean;
+}
+
+/**
+ * Whether anything derived from this person may be logged and learned from
+ * (ADR-0021). The one place that question is answered. A person whose
+ * matching data was erased is still suggested for jobs, but their slate
+ * items carry no features, scores or reasons, and they get no label.
+ */
+export function mayLearnFrom(candidate: { matchingDataErasedAt: Date | null }): boolean {
+  return candidate.matchingDataErasedAt === null;
 }
 
 /**
@@ -191,6 +203,42 @@ export async function generateForRequirement(
         return skip('REQUIREMENT_FILLED', withdrawn);
       }
 
+      // Open suggestions here for people who have since joined a job
+      // elsewhere: taken back, so they are neither accepted nor left to
+      // lapse as if the centre had ignored them.
+      const openHere = await tx.matchSuggestion.findMany({
+        where: { requirementId, status: 'SUGGESTED', source: 'AUTO' },
+        select: { candidateId: true },
+      });
+      if (openHere.length > 0) {
+        const elsewhere = await tx.placement.findMany({
+          where: {
+            candidateId: { in: openHere.map((s) => s.candidateId) },
+            requirementId: { not: requirementId },
+            stage: 'JOINED',
+          },
+          select: {
+            candidateId: true,
+            stage: true,
+            verifications: {
+              where: CURRENT_FACT,
+              orderBy: { period: 'desc' },
+              take: 1,
+              select: { outcome: true },
+            },
+          },
+        });
+        const gone = [...new Set(elsewhere.filter(working).map((p) => p.candidateId))];
+        if (gone.length > 0)
+          withdrawn += await closeOpenAutoSuggestions(
+            tx,
+            { requirementId, candidateId: { in: gone } },
+            'WITHDRAWN',
+            'CANDIDATE_PLACED',
+            now,
+          );
+      }
+
       const pairSuggestions = await tx.matchSuggestion.findMany({
         where: { requirementId },
         select: { id: true, candidateId: true, status: true, updatedAt: true },
@@ -217,6 +265,7 @@ export async function generateForRequirement(
           locationFlexible: true,
           approvedAt: true,
           phone: true,
+          matchingDataErasedAt: true,
         },
       });
       const ids = candidates.map((c) => c.id);
@@ -234,9 +283,12 @@ export async function generateForRequirement(
             },
           },
         }),
+        // The cap is on what the MATCHER has open for a person. A suggestion
+        // a person made is theirs: it never lapses, and counting it would
+        // shut the candidate out for as long as it sits there.
         tx.matchSuggestion.groupBy({
           by: ['candidateId'],
-          where: { candidateId: { in: ids }, status: 'SUGGESTED' },
+          where: { candidateId: { in: ids }, status: 'SUGGESTED', source: 'AUTO' },
           _count: true,
         }),
         tx.matchSuggestion.groupBy({
@@ -298,7 +350,10 @@ export async function generateForRequirement(
         }
         const features = extractFeatures(view, requirementView, now);
         const ruleScore = RULES_V1.score(features);
-        scored.push({ item: { view, features, ruleScore, phone: c.phone }, score: ruleScore });
+        scored.push({
+          item: { view, features, ruleScore, phone: c.phone, learnable: mayLearnFrom(c) },
+          score: ruleScore,
+        });
       }
 
       // Best first; then one profile per phone, the better-ranked one.
@@ -409,7 +464,9 @@ export async function generateForRequirement(
           territoryId,
           rank: item.position,
           expiresAt,
-          explanation: { reasons: explain(item.item.view, requirementView, now) },
+          explanation: item.item.learnable
+            ? { reasons: explain(item.item.view, requirementView, now) }
+            : Prisma.DbNull,
           withdrawReasonCode: null,
         };
         const { count: created } = await tx.matchSuggestion.createMany({
@@ -468,9 +525,13 @@ export async function generateForRequirement(
             explored: shown && item.explored,
             position: shown ? item.position : null,
             propensity: item.propensity,
-            ruleScore: item.item.ruleScore,
-            policyScore: item.score,
-            features: item.item.features as unknown as Prisma.InputJsonObject,
+            ...(item.item.learnable
+              ? {
+                  ruleScore: item.item.ruleScore,
+                  policyScore: item.score,
+                  features: item.item.features as unknown as Prisma.InputJsonObject,
+                }
+              : { erasedAt: now }),
           },
         });
         if (!shown) continue;

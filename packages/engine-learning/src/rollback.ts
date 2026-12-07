@@ -25,9 +25,12 @@ export interface RollbackSpec {
   minMaturedPerArm: number;
   /** Roll back when the learned arm is worse by at least this, relative ... */
   maxDropRel: number;
-  /** ... and the chance of seeing that by luck is below this (one-sided). */
+  /**
+   * ... and the chance of seeing that by luck is below this (one-sided),
+   * for the three comparisons TOGETHER: each is tested at a third of it.
+   */
   pValue: number;
-  /** Share of showings decided may not fall this far below the holdout's. */
+  /** Share of showings decided may not fall this far below the holdout's ... */
   maxDecisionRateDrop: number;
 }
 
@@ -62,20 +65,26 @@ export function rollbackDecision(
   spec: RollbackSpec = ROLLBACK_V1,
 ): { rollback: boolean; reasons: RollbackReason[] } {
   const reasons: RollbackReason[] = [];
+  // Three comparisons are made each month; the level is shared among them.
+  const level = spec.pValue / ROLLBACK_REASONS.length;
 
   if (learned.decided >= spec.minDecidedPerArm && holdout.decided >= spec.minDecidedPerArm) {
     const a = learned.accepted / learned.decided;
     const b = holdout.accepted / holdout.decided;
     if (
       a < b * (1 - spec.maxDropRel) &&
-      pLower(learned.accepted, learned.decided, holdout.accepted, holdout.decided) < spec.pValue
+      pLower(learned.accepted, learned.decided, holdout.accepted, holdout.decided) < level
     )
       reasons.push('ACCEPT_RATE_WORSE');
 
     // Centres letting the learned arm's suggestions lapse is a verdict too.
     const shownA = learned.decided + learned.lapsed;
     const shownB = holdout.decided + holdout.lapsed;
-    if (learned.decided / shownA < holdout.decided / shownB - spec.maxDecisionRateDrop)
+    // ... and not by chance: the same test as for the accept rate.
+    if (
+      learned.decided / shownA < holdout.decided / shownB - spec.maxDecisionRateDrop &&
+      pLower(learned.decided, shownA, holdout.decided, shownB) < level
+    )
       reasons.push('CENTRES_IGNORING_IT');
   }
 
@@ -86,7 +95,7 @@ export function rollbackDecision(
     const vb = Math.max(0, holdout.rewardSumSq / holdout.matured - mb * mb);
     const se = Math.sqrt(va / learned.matured + vb / holdout.matured);
     const p = se > 0 ? normalCdf((ma - mb) / se) : ma < mb ? 0 : 1;
-    if (ma < mb * (1 - spec.maxDropRel) && p < spec.pValue) reasons.push('REWARD_WORSE');
+    if (ma < mb * (1 - spec.maxDropRel) && p < level) reasons.push('REWARD_WORSE');
   }
 
   return { rollback: reasons.length > 0, reasons };

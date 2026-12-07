@@ -9,6 +9,7 @@ import type {
 } from '@ursainyk/contracts';
 import type { MatchPromotion, Prisma } from '@ursainyk/db';
 import { loadServingModel, ModelUnusableError } from '@ursainyk/matching';
+import { canPermission } from '@ursainyk/rbac';
 import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -35,7 +36,24 @@ export class MatchPromotionsService {
     private readonly clock: Clock,
   ) {}
 
-  async list(q: MatchPromotionListQuery) {
+  /**
+   * An evaluation as a reader may see it. Its per-territory figures are
+   * exact small counts: whoever may only look gets the pooled figures.
+   */
+  private view<T extends { result: Prisma.JsonValue }>(
+    actor: AuthUser,
+    e: T,
+  ): T {
+    if (canPermission(actor.roles, 'matching_policy:update')) return e;
+    const { perTerritory: _withheld, ...pooled } = (e.result ?? {}) as Record<
+      string,
+      Prisma.JsonValue
+    >;
+    void _withheld;
+    return { ...e, result: pooled };
+  }
+
+  async list(actor: AuthUser, q: MatchPromotionListQuery) {
     const rows = await this.prisma.db.matchPromotion.findMany({
       where: {
         ...(q.status && { status: q.status }),
@@ -56,20 +74,20 @@ export class MatchPromotionsService {
         decidedById: row.decidedById,
         decidedAt: row.decidedAt,
         decisionNote: row.decisionNote,
-        evaluation: row.evaluation,
+        evaluation: this.view(actor, row.evaluation),
       })),
       nextCursor: rows.length === q.limit ? rows[rows.length - 1].id : null,
     };
   }
 
-  async evaluations(q: MatchEvaluationListQuery) {
+  async evaluations(actor: AuthUser, q: MatchEvaluationListQuery) {
     const rows = await this.prisma.db.matchEvaluation.findMany({
       where: { ...(q.cursor && { id: { lt: q.cursor } }) },
       orderBy: { id: 'desc' },
       take: q.limit,
     });
     return {
-      items: rows,
+      items: rows.map((row) => this.view(actor, row)),
       nextCursor: rows.length === q.limit ? rows[rows.length - 1].id : null,
     };
   }

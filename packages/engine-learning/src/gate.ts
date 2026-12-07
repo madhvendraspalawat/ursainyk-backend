@@ -1,4 +1,5 @@
 import type { Evaluation } from './evaluate';
+import { normalQuantile } from './linalg';
 
 // When a learned ranker may replace rules (ADR-0021). Every number here is a
 // starting value, calibrated in the simulator in test/. Loosening one is a
@@ -22,12 +23,15 @@ export interface GateSpec {
   /** No territory with at least this many observed showings ... */
   territoryMinObserved: number;
   /**
-   * ... may do worse than rules by more than this, relative, AND clearly so
-   * (its own upper bound below zero). A territory has few showings; its
-   * estimate alone swings widely, and a check on the estimate alone would
-   * block every model, good or bad.
+   * ... may do worse than rules by more than this, relative, AND clearly so:
+   * its uplift plus z standard errors still below zero, with z set so that
+   * across ALL the territories checked the chance of flagging one that is
+   * not really worse is territoryAlpha. A territory has few showings; its
+   * estimate alone swings widely, and checking thirty of them one by one at
+   * an ordinary level would veto a good model one look in four.
    */
   territoryMaxDropRel: number;
+  territoryAlpha: number;
 }
 
 export const GATE_V1: GateSpec = {
@@ -41,6 +45,7 @@ export const GATE_V1: GateSpec = {
   maxAcceptDropRel: 0.1,
   territoryMinObserved: 100,
   territoryMaxDropRel: 0.1,
+  territoryAlpha: 0.01,
 };
 
 /**
@@ -93,14 +98,18 @@ export function promotionGate(e: Evaluation, spec: GateSpec = GATE_V1): GateVerd
   if (!(e.drUplift > 0)) reasons.push('ESTIMATES_DISAGREE');
   if (e.target.acceptRate < e.rules.acceptRate * (1 - spec.maxAcceptDropRel))
     reasons.push('ACCEPT_RATE_DROPS');
-  if (
-    e.perTerritory.some(
-      (t) =>
-        t.observed >= spec.territoryMinObserved &&
-        t.uplift < -spec.territoryMaxDropRel * t.rulesValue &&
-        t.upliftUpperBound < 0,
+  const judged = e.perTerritory.filter((t) => t.observed >= spec.territoryMinObserved);
+  if (judged.length > 0) {
+    // One level shared among the territories judged (Bonferroni).
+    const z = normalQuantile(1 - spec.territoryAlpha / judged.length);
+    if (
+      judged.some(
+        (t) =>
+          t.uplift < -spec.territoryMaxDropRel * t.rulesValue &&
+          t.uplift + z * t.upliftSe < 0,
+      )
     )
-  )
-    reasons.push('A_TERRITORY_DOES_WORSE');
+      reasons.push('A_TERRITORY_DOES_WORSE');
+  }
   return { passed: reasons.length === 0, reasons, gateVersion: spec.version };
 }

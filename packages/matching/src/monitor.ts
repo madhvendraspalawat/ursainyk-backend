@@ -1,7 +1,7 @@
 import { withGlobalScope, type Db, type MatchArm, type Prisma } from '@ursainyk/db';
 import { periodOf, previousPeriod, nextPeriodStart } from '@ursainyk/engine-billing';
 import { rollbackDecision, ROLLBACK_V1, type ArmStats } from '@ursainyk/engine-learning';
-import { MATURITY_DAYS } from './learning';
+import { claimRun, MATURITY_DAYS } from './learning';
 import { loadServingModel, ModelUnusableError } from './models';
 import { changePolicyAsMatcher, lockTerritoryRow } from './policy';
 
@@ -61,7 +61,7 @@ async function armStats(db: Db, territoryId: string, from: Date, to: Date) {
   }
   for (const e of matured) {
     const r = e.reward;
-    if (!r || r.status === 'OPEN' || r.censored || r.reward === null) continue;
+    if (!r || r.status !== 'FINAL' || r.censored || r.reward === null) continue;
     const s = stats[e.slateItem.slate.arm as 'LEARNED' | 'RULES_HOLDOUT'];
     s.matured++;
     s.rewardSum += r.reward;
@@ -110,25 +110,28 @@ export async function runMonitor(db: Db, now: Date): Promise<MonitorOutcome> {
       reasons = ['MODEL_UNUSABLE'];
     }
 
-    if (reasons.length === 0) {
-      const { count: firstThisMonth } = await db.matchRun.createMany({
-        data: [{ kind: `monitor:${territoryId}`, period: month, startedAt: now }],
-        skipDuplicates: true,
-      });
-      if (firstThisMonth === 1) {
-        const stats = await armStats(db, territoryId, from, to);
-        const verdict = rollbackDecision(stats.LEARNED, stats.RULES_HOLDOUT, ROLLBACK_V1);
-        await db.matchRun.update({
-          where: { kind_period: { kind: `monitor:${territoryId}`, period: month } },
-          data: {
-            finishedAt: now,
-            result: { ...stats, ...verdict } as unknown as Prisma.InputJsonObject,
-          },
-        });
-        reasons = verdict.reasons;
-      }
+    // The month's comparison, once. The run is marked finished only AFTER
+    // any rollback it calls for has been made: a crash in between leaves it
+    // unfinished, and it is done again rather than lost.
+    const runKind = `monitor:${territoryId}`;
+    let compared: Prisma.InputJsonObject | null = null;
+    if (reasons.length === 0 && (await claimRun(db, runKind, month, now))) {
+      const stats = await armStats(db, territoryId, from, to);
+      const verdict = rollbackDecision(stats.LEARNED, stats.RULES_HOLDOUT, ROLLBACK_V1);
+      compared = { ...stats, ...verdict } as unknown as Prisma.InputJsonObject;
+      reasons = verdict.reasons;
     }
-    if (reasons.length === 0) continue;
+    const finishRun = async () => {
+      if (compared)
+        await db.matchRun.update({
+          where: { kind_period: { kind: runKind, period: month } },
+          data: { finishedAt: now, result: compared },
+        });
+    };
+    if (reasons.length === 0) {
+      await finishRun();
+      continue;
+    }
 
     const rolledBack = await db.$transaction(async (tx) => {
       await lockTerritoryRow(tx, territoryId);
@@ -153,6 +156,7 @@ export async function runMonitor(db: Db, now: Date): Promise<MonitorOutcome> {
       });
       return true;
     });
+    await finishRun();
     if (rolledBack) out.rolledBack.push({ territoryId, reasons });
   }
   return out;

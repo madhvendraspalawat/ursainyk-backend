@@ -24,14 +24,26 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 
 /**
- * A showing is judged only once it is this old. The longest road from a
- * showing to a settled label is about 160 days (a week to decide, up to 60
- * days to join, then the rest of three calendar months), so by now every
- * showing in the window has its label and nothing is missing for being slow.
+ * A showing is judged only once it is this old, by when its label is FINAL
+ * whatever happened: up to 30 days to be decided (the longest a suggestion
+ * may stay open), up to 60 to join, the rest of three calendar months (at
+ * most 92 days), and 60 more in which those months can still be corrected.
+ * 30 + 60 + 92 + 60 = 242. Judging sooner would drop exactly the showings
+ * that led to a late join, and read as settled months that can still change.
  */
-export const MATURITY_DAYS = 180;
-/** The stretch of matured showings a model is judged on; never fitted on. */
+export const MATURITY_DAYS = 245;
+/**
+ * The stretch of matured showings a model is judged on at the first look;
+ * never fitted on. It grows by EVAL_WINDOW_STEP_DAYS with each look, up to
+ * EVAL_WINDOW_MAX_DAYS: the level tested at falls with every look, so each
+ * look must bring more evidence or a good model would get less likely to
+ * pass the longer it waited.
+ */
 export const EVAL_WINDOW_DAYS = 90;
+export const EVAL_WINDOW_STEP_DAYS = 30;
+export const EVAL_WINDOW_MAX_DAYS = 365;
+/** A claimed run with no result after this long is taken to have died. */
+export const RUN_STALE_MS = 6 * 60 * 60 * 1000;
 /** Below this many fitted rows there is nothing worth judging. */
 export const MIN_TRAIN_ROWS = 200;
 export const TRAINER_VERSION = 'linear-residual-v1';
@@ -62,6 +74,29 @@ export type LearningOutcome =
 interface LoadedSlate extends LoggedSlate {
   generatedAt: Date;
   rowKeys: string[];
+}
+
+/**
+ * Take a once-per-period job. True if this caller should run it: nobody has,
+ * or whoever started it left no result for long enough to be presumed dead.
+ * Without the second case a crash after the claim would lose the month.
+ */
+export async function claimRun(db: Db, kind: string, period: string, now: Date): Promise<boolean> {
+  const { count } = await db.matchRun.createMany({
+    data: [{ kind, period, startedAt: now }],
+    skipDuplicates: true,
+  });
+  if (count === 1) return true;
+  const stale = await db.matchRun.updateMany({
+    where: {
+      kind,
+      period,
+      finishedAt: null,
+      startedAt: { lt: new Date(now.getTime() - RUN_STALE_MS) },
+    },
+    data: { startedAt: now },
+  });
+  return stale.count === 1;
 }
 
 /** Every slate older than `before`, as the learner and the judge see it. */
@@ -106,8 +141,10 @@ async function loadLog(db: Db, before: Date): Promise<LoadedSlate[]> {
       if (item.features === null || item.ruleScore === null) continue;
       const f = item.features as Record<string, number>;
       const label = item.exposure?.reward;
+      // FINAL only: a provisional label can still change, and counts a
+      // month nobody has verified yet as not worked.
       const observed =
-        item.shown && !!label && label.status !== 'OPEN' && !label.censored && label.reward !== null;
+        item.shown && !!label && label.status === 'FINAL' && !label.censored && label.reward !== null;
       if (observed) rowKeys.push(`${item.exposure!.id}:${label!.labelVersion}:${label!.reward}`);
       items.push({
         features: FEATURE_KEYS.map((k) => f[k] ?? 0),
@@ -144,12 +181,13 @@ function summary(e: Evaluation): Prisma.InputJsonObject {
     uplift: e.uplift,
     upliftRel: e.upliftRel,
     // JSON has no infinity: an empty window has no bound.
+    upliftSe: Number.isFinite(e.upliftSe) ? e.upliftSe : null,
     upliftLowerBound: Number.isFinite(e.upliftLowerBound) ? e.upliftLowerBound : null,
     drUplift: e.drUplift,
     disagreement: { ...e.disagreement },
     perTerritory: e.perTerritory.map((t) => ({
       ...t,
-      upliftUpperBound: Number.isFinite(t.upliftUpperBound) ? t.upliftUpperBound : null,
+      upliftSe: Number.isFinite(t.upliftSe) ? t.upliftSe : null,
     })),
   };
 }
@@ -177,11 +215,8 @@ export async function runLearningCycle(
 ): Promise<LearningOutcome> {
   const { now } = opts;
   const period = periodOf(now);
-  const { count: claimed } = await db.matchRun.createMany({
-    data: [{ kind: 'learning', period, startedAt: now }],
-    skipDuplicates: true,
-  });
-  if (claimed === 0) return { status: 'already-run', period };
+  if (!(await claimRun(db, 'learning', period, now)))
+    return { status: 'already-run', period };
   const finish = async (outcome: LearningOutcome): Promise<LearningOutcome> => {
     await db.matchRun.update({
       where: { kind_period: { kind: 'learning', period } },
@@ -192,8 +227,13 @@ export async function runLearningCycle(
 
   await computeRewards(db, now);
 
+  const look = (await db.matchEvaluation.count()) + 1;
+  const windowDays = Math.min(
+    EVAL_WINDOW_MAX_DAYS,
+    EVAL_WINDOW_DAYS + EVAL_WINDOW_STEP_DAYS * (look - 1),
+  );
   const windowTo = new Date(now.getTime() - MATURITY_DAYS * DAY_MS);
-  const windowFrom = new Date(windowTo.getTime() - EVAL_WINDOW_DAYS * DAY_MS);
+  const windowFrom = new Date(windowTo.getTime() - windowDays * DAY_MS);
   const log = await loadLog(db, windowTo);
   const past = log.filter((s) => s.generatedAt < windowFrom);
   const window = log.filter((s) => s.generatedAt >= windowFrom);
@@ -206,11 +246,10 @@ export async function runLearningCycle(
   if (rows.length < MIN_TRAIN_ROWS)
     return finish({ status: 'not-enough-data', period, trainRows: rows.length });
 
-  const artefact: LinearArtefact = buildArtefact(
-    fitResidualLogit(rows, { l2: TRAIN_L2 }),
-    TRAIN_L2,
-    rows.length,
-  );
+  const fit = fitResidualLogit(rows, { l2: TRAIN_L2 });
+  // A fit that did not settle is not a model: nothing is stored or judged.
+  if (!fit.converged) return finish({ status: 'not-enough-data', period, trainRows: rows.length });
+  const artefact: LinearArtefact = buildArtefact(fit, TRAIN_L2, rows.length);
   const model = await db.matchModel.create({
     data: {
       createdAt: now,
@@ -225,7 +264,6 @@ export async function runLearningCycle(
     },
   });
 
-  const look = (await db.matchEvaluation.count()) + 1;
   const alpha = alphaForLook(look, GATE_V1.alphaTotal);
   // The full correction is judged. A territory serves only a share of it at
   // first, which lies between this and rules.
@@ -250,6 +288,14 @@ export async function runLearningCycle(
     },
   });
 
+  // A request rests on the latest look. One that a newer look does not
+  // support is withdrawn, so that nobody approves evidence that has since
+  // been contradicted.
+  if (!verdict.passed)
+    await db.matchPromotion.updateMany({
+      where: { status: 'PENDING' },
+      data: { status: 'SUPERSEDED', decidedAt: now, openKey: null },
+    });
   const applied = verdict.passed
     ? await applyPassedModel(db, model.id, recorded.id, now)
     : { requested: 0, promoted: 0, updated: 0 };

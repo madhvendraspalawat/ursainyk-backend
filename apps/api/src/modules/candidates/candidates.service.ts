@@ -192,8 +192,14 @@ export class CandidatesService {
               }),
               phone,
               territoryId,
-              // Link the phone's app account when it has no profile yet.
-              userId: account && !account.profile ? account.userId : null,
+              // Link the phone's app account when it has no profile yet,
+              // unless the centre has said this is a different person from
+              // one who already uses the phone: then whose account it is
+              // cannot be told from the phone alone.
+              userId:
+                account && !account.profile && shared === 0
+                  ? account.userId
+                  : null,
               centreId: await this.centreForTerritory(tx, actor, territoryId),
               createdById: actor.userId,
               status: 'PENDING_REVIEW', // centre completed intake — straight to the gate

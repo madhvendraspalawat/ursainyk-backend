@@ -175,10 +175,21 @@ export class MatchPolicyService {
       if (!decision) return toView(territory, state);
 
       const { after, kind, changed } = decision;
+      // A person took the territory off the learned ranker. That is a
+      // decision against it, so the matcher may not put it back by itself:
+      // the next promotion here needs approval again.
+      const leftLearned = state?.mode === 'LEARNED' && after.mode !== 'LEARNED';
       const saved = state
         ? await tx.matchPolicyState.update({
             where: { territoryId },
-            data: { ...after, version: state.version + 1 },
+            data: {
+              ...after,
+              version: state.version + 1,
+              ...(leftLearned && {
+                firstPromotionApprovedAt: null,
+                firstPromotionApprovedById: null,
+              }),
+            },
           })
         : await tx.matchPolicyState.create({
             data: { territoryId, ...after },

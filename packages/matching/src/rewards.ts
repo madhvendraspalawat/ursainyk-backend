@@ -1,25 +1,30 @@
 import { CURRENT_FACT, withGlobalScope, type Db } from '@ursainyk/db';
 import { isBillable } from '@ursainyk/engine-billing';
 import { computeReward } from '@ursainyk/engine-matching';
+import { mayLearnFrom } from './generate';
 import type { WithdrawReason } from './lifecycle';
 
 /**
  * Withdrawals whose cause lay outside the suggestion: they say nothing about
  * whether the pair was a good one, so the showing is left out of learning.
- * Today that is every reason the matcher has for taking a suggestion back.
- * A reason that DOES reflect on the pair would be added to WITHDRAW_REASONS
- * and left out of this list.
+ *
+ * REQUIREMENT_FILLED is deliberately NOT here. A suggestion still undecided
+ * when the seat was filled is one the centre passed over for someone else:
+ * that is a verdict on it, and it counts as zero. Leaving it out would make
+ * a ranker whose picks sit ignored until the seat fills look better than
+ * one whose picks are turned down promptly.
  */
 export const OUTSIDE_CAUSES: readonly WithdrawReason[] = [
   'REQUIREMENT_CLOSED',
-  'REQUIREMENT_FILLED',
   'REQUIREMENT_MOVED',
   'CANDIDATE_PLACED',
   'CANDIDATE_INELIGIBLE',
   'MATCHING_STOPPED',
 ];
 
-const PAGE = 500;
+const PAGE = 200;
+/** A page of labels is one transaction: more than Prisma's 5 s default. */
+const TX_TIMEOUT_MS = 60_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * How far back showings are recomputed. A label settles about five months
@@ -58,10 +63,21 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
           outcomeAt: true,
           reasonCode: true,
           reward: true,
-          suggestion: { select: { requirementId: true, candidateId: true } },
+          suggestion: {
+            select: {
+              requirementId: true,
+              candidateId: true,
+              candidate: { select: { matchingDataErasedAt: true } },
+            },
+          },
         },
       });
       for (const e of exposures) {
+        // Erased: no label is kept or made for this person's showings.
+        if (!mayLearnFrom(e.suggestion.candidate)) {
+          if (e.reward) await tx.matchReward.delete({ where: { exposureId: e.id } });
+          continue;
+        }
         // Only an accepted showing can have a join behind it.
         const placement =
           e.outcome === 'ACCEPTED'
@@ -124,7 +140,7 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
         run.changed++;
       }
       return exposures;
-    });
+    }, { timeout: TX_TIMEOUT_MS, maxWait: TX_TIMEOUT_MS });
     if (page.length < PAGE) return run;
     cursor = page[page.length - 1].id;
   }

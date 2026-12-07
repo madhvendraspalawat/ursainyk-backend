@@ -14,6 +14,7 @@ import {
 import {
   createApp,
   db,
+  FakeClock,
   login,
   RUN,
   seedIds,
@@ -121,7 +122,9 @@ describe('matching: the matcher (e2e)', () => {
     });
 
   beforeAll(async () => {
-    app = await createApp();
+    // The API's clock is set past the months the tests write, so that a
+    // reader limited to finished months can see them.
+    app = await createApp({ clock: new FakeClock('2027-07-15T06:00:00Z') });
     http = app.getHttpServer();
     ({ orgId } = await seedIds());
     [ops, root] = await Promise.all([
@@ -337,6 +340,31 @@ describe('matching: the matcher (e2e)', () => {
       });
     });
 
+    it('a person’s own open suggestions do not count against the matcher’s cap', async () => {
+      const w = await world({ maxOpenPerCandidate: 1 });
+      const person = await candidate(w);
+      // Three suggestions Ops made by hand, still open. They never lapse.
+      for (let i = 0; i < 3; i++) {
+        const r = await requirement(w);
+        await withGlobalScope(db(), (tx) =>
+          tx.matchSuggestion.create({
+            data: {
+              requirementId: r,
+              candidateId: person,
+              suggestedById: SYSTEM_MATCHER_ID,
+              territoryId: w.territoryId,
+              source: 'MANUAL',
+            },
+          }),
+        );
+      }
+      const fresh = await requirement(w);
+      expect(await generate(fresh)).toMatchObject({
+        status: 'generated',
+        shown: 1,
+      });
+    });
+
     it('a requirement keeps the arm of its first slate', async () => {
       const w = await world();
       for (let i = 0; i < 12; i++) await candidate(w);
@@ -508,6 +536,83 @@ describe('matching: the matcher (e2e)', () => {
       ).toBe(true);
     });
 
+    it('for someone who has joined another job are taken back, not left to lapse', async () => {
+      const w = await world();
+      const person = await candidate(w);
+      const first = await requirement(w);
+      const second = await requirement(w);
+      await generate(first);
+      await generate(second);
+      expect((await suggestions(second)).map((s) => s.status)).toEqual([
+        'SUGGESTED',
+      ]);
+      // They join the first job.
+      const placement = await withGlobalScope(db(), (tx) =>
+        tx.placement.create({
+          data: {
+            candidateId: person,
+            requirementId: first,
+            territoryId: w.territoryId,
+            centreId: w.centreId,
+            stage: 'JOINED',
+            joinedAt: NOW,
+          },
+        }),
+      );
+      await db().matchRefreshRequest.deleteMany({});
+      await noteRequirementsForEvent(
+        db(),
+        'placement.joined',
+        { placementId: placement.id },
+        later(1),
+      );
+      const [other] = await suggestions(second);
+      expect(other).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReasonCode: 'CANDIDATE_PLACED',
+      });
+      expect((await exposures(second))[0]).toMatchObject({
+        outcome: 'WITHDRAWN',
+        reasonCode: 'CANDIDATE_PLACED',
+      });
+      // The requirement that lost a candidate is looked at again.
+      const noted = (await db().matchRefreshRequest.findMany({}))
+        .map((n) => n.requirementId)
+        .sort();
+      expect(noted).toEqual([first, second].sort());
+      // It says nothing against the suggestion: left out of learning.
+      await computeRewards(db(), later(2));
+      const label = await db().matchReward.findFirstOrThrow({
+        where: { exposure: { suggestion: { requirementId: second } } },
+      });
+      expect(label).toMatchObject({ censored: true, reward: null });
+    });
+
+    it('the generator itself takes back suggestions for someone working elsewhere, if the event was missed', async () => {
+      const w = await world();
+      const person = await candidate(w);
+      const first = await requirement(w);
+      const second = await requirement(w);
+      await generate(first);
+      await generate(second);
+      await withGlobalScope(db(), (tx) =>
+        tx.placement.create({
+          data: {
+            candidateId: person,
+            requirementId: first,
+            territoryId: w.territoryId,
+            stage: 'JOINED',
+            joinedAt: NOW,
+          },
+        }),
+      );
+      expect(await generate(second, later(1))).toMatchObject({ withdrawn: 1 });
+      expect((await suggestions(second))[0]).toMatchObject({
+        status: 'WITHDRAWN',
+        withdrawReasonCode: 'CANDIDATE_PLACED',
+      });
+    });
+
     it('are withdrawn when the seats are filled', async () => {
       const w = await world();
       const ids = [];
@@ -535,6 +640,17 @@ describe('matching: the matcher (e2e)', () => {
       expect(
         (await suggestions(r)).every(
           (s) => s.withdrawReasonCode === 'REQUIREMENT_FILLED',
+        ),
+      ).toBe(true);
+      // Passed over for someone else: that is a verdict, and counts as zero.
+      await computeRewards(db(), later(2));
+      const labels = await db().matchReward.findMany({
+        where: { exposure: { suggestion: { requirementId: r } } },
+      });
+      expect(labels).toHaveLength(3);
+      expect(
+        labels.every(
+          (l) => l.reward === 0 && !l.censored && l.status === 'FINAL',
         ),
       ).toBe(true);
     });
@@ -578,7 +694,7 @@ describe('matching: the matcher (e2e)', () => {
     /** Notes are shared by every suite; a round here looks only at its own. */
     const clearNotes = () => db().matchRefreshRequest.deleteMany({});
 
-    it('a requirement event notes that requirement; delivered twice, one note', async () => {
+    it('a requirement event notes that requirement; delivered again, the one note is renewed', async () => {
       const w = await world();
       const r = await requirement(w);
       const payload = { requirementId: r, changed: ['headcount'] };
@@ -595,9 +711,16 @@ describe('matching: the matcher (e2e)', () => {
           db(),
           'requirement.updated',
           payload,
-          NOW,
+          later(1),
         ),
       ).toBe(0);
+      const [note] = await notes([r]);
+      expect(note.requestedAt).toEqual(later(1));
+      // A round that read the first note clears only that one. News that
+      // came while it was working is not lost with it.
+      await db().matchRefreshRequest.deleteMany({
+        where: { requirementId: r, requestedAt: NOW },
+      });
       expect(await notes([r])).toHaveLength(1);
     });
 
@@ -958,36 +1081,90 @@ describe('matching: the matcher (e2e)', () => {
     });
   });
 
-  it('erasing a candidate removes what the matcher logged about them, and cuts the link', async () => {
-    const w = await world();
-    const person = await candidate(w);
-    const r = await requirement(w);
-    await generate(r);
-    const before = (await slates(r))[0].items[0];
-    expect(before.features).not.toBeNull();
-    await request(http)
-      .post('/audit/decisions/erase')
-      .set('authorization', `Bearer ${root}`)
-      .send({ subjectType: 'candidate', subjectId: person })
-      .expect(200);
-    const after = (await slates(r))[0].items[0];
-    expect(after).toMatchObject({
-      features: null,
-      ruleScore: null,
-      policyScore: null,
+  describe('erasing a candidate', () => {
+    const labelsOf = (candidateId: string) =>
+      db().matchReward.count({
+        where: { exposure: { suggestion: { candidateId } } },
+      });
+    const erase = (candidateId: string) =>
+      request(http)
+        .post('/audit/decisions/erase')
+        .set('authorization', `Bearer ${root}`)
+        .send({ subjectType: 'candidate', subjectId: candidateId })
+        .expect(200);
+
+    it('removes what the matcher logged about them: features, scores, reasons, labels', async () => {
+      const w = await world();
+      const person = await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      const [s0] = await suggestions(r);
+      await request(http)
+        .post(`/matching/suggestions/${s0.id}/dismiss`)
+        .set('authorization', `Bearer ${w.esm}`)
+        .send({ reasonCode: 'OTHER', note: 'moving away' })
+        .expect(201);
+      await computeRewards(db(), later(1));
+      const before = (await slates(r))[0].items[0];
+      expect(before.features).not.toBeNull();
+      expect(await labelsOf(person)).toBe(1);
+
+      await erase(person);
+
+      const after = (await slates(r))[0].items[0];
+      expect(after).toMatchObject({
+        features: null,
+        ruleScore: null,
+        policyScore: null,
+      });
+      expect(after.erasedAt).not.toBeNull();
+      // What was shown and with what chance stays, as a record of what the
+      // matcher did.
+      expect(after).toMatchObject({
+        shown: before.shown,
+        propensity: before.propensity,
+      });
+      const [s1] = await suggestions(r);
+      expect(s1).toMatchObject({ explanation: null, dismissNote: null });
+      // Their label, which says how long they stayed, is gone and is not
+      // made again.
+      expect(await labelsOf(person)).toBe(0);
+      await computeRewards(db(), later(2));
+      expect(await labelsOf(person)).toBe(0);
     });
-    expect(after.erasedAt).not.toBeNull();
-    // What was shown and with what chance stays; whose it was is gone.
-    expect(after).toMatchObject({
-      shown: before.shown,
-      propensity: before.propensity,
-      subjectKey: before.subjectKey,
+
+    it('is lasting: they are still suggested for jobs, but nothing derived from them is logged again', async () => {
+      const w = await world();
+      const person = await candidate(w);
+      await erase(person);
+      const row = await withGlobalScope(db(), (tx) =>
+        tx.candidate.findUniqueOrThrow({ where: { id: person } }),
+      );
+      expect(row.matchingDataErasedAt).not.toBeNull();
+
+      const r = await requirement(w);
+      expect(await generate(r)).toMatchObject({
+        status: 'generated',
+        shown: 1,
+      });
+      const [s1] = await suggestions(r);
+      expect(s1).toMatchObject({
+        candidateId: person,
+        status: 'SUGGESTED',
+        explanation: null,
+      });
+      const [item] = (await slates(r))[0].items;
+      expect(item).toMatchObject({
+        shown: true,
+        features: null,
+        ruleScore: null,
+        policyScore: null,
+      });
+      expect(item.erasedAt).not.toBeNull();
+      expect(item.propensity).toBeGreaterThan(0);
+      await computeRewards(db(), later(1));
+      expect(await labelsOf(person)).toBe(0);
     });
-    expect(
-      await db().subjectPseudonym.findFirst({
-        where: { key: before.subjectKey },
-      }),
-    ).toBeNull();
   });
 
   describe('what the database itself refuses', () => {

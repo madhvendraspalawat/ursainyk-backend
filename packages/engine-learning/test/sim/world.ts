@@ -143,8 +143,11 @@ export function trueValue(slates: readonly SimSlate[], scorer: Scorer): number {
   return n > 0 ? total / n : 0;
 }
 
-export const MATURITY_MONTHS = 6;
+/** As in production: a showing is judged once its label is final (about 8 months). */
+export const MATURITY_MONTHS = 8;
+/** The window judged on at the first look; it grows by a month with each look, up to a year. */
 export const EVAL_MONTHS = 3;
+export const EVAL_MONTHS_MAX = 12;
 export const L2 = 5;
 
 export function train(slates: readonly SimSlate[], l2 = L2): LinearArtefact {
@@ -185,9 +188,10 @@ export function replicate(
   for (let look = 1; look <= looks; look++) {
     const t = firstLook + look - 1;
     while (months.length < t) months.push(generateMonth(world, months.length, rng));
-    const evalFrom = t - MATURITY_MONTHS - EVAL_MONTHS;
+    const evalMonths = Math.min(EVAL_MONTHS_MAX, EVAL_MONTHS + look - 1);
+    const evalFrom = t - MATURITY_MONTHS - evalMonths;
     const model = train(months.slice(0, evalFrom).flat(), l2);
-    const window = months.slice(evalFrom, evalFrom + EVAL_MONTHS).flat();
+    const window = months.slice(evalFrom, evalFrom + evalMonths).flat();
     const scorer = artefactScorer(model, 1);
     const verdict = promotionGate(
       evaluatePolicy(window, scorer, {

@@ -14,6 +14,8 @@ import {
 } from '@ursainyk/engine-matching';
 import {
   artefactHash,
+  claimRun,
+  computeRewards,
   generateForRequirement,
   runLearningCycle,
   runMonitor,
@@ -361,19 +363,23 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
       });
       await deploy(made.territoryId, {
         slates: 150,
-        fromDaysAgo: 450,
-        toDaysAgo: 271,
+        fromDaysAgo: 520,
+        toDaysAgo: 336,
         signal: 1,
         label: `past-${t}`,
       });
       await deploy(made.territoryId, {
         slates: 220,
-        fromDaysAgo: 269,
-        toDaysAgo: 181,
+        fromDaysAgo: 334,
+        toDaysAgo: 246,
         signal: 1,
         label: `window-${t}`,
       });
     }
+    // In production labels are made nightly, while a showing is recent.
+    // Here the whole history is written at once, so the label job is run
+    // as of an earlier date first, as it would have been.
+    await computeRewards(db(), ago(150));
   }, 300_000);
   afterAll(async () => {
     await teardown(app);
@@ -402,14 +408,12 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
         trainerVersion: 'linear-residual-v1',
         featureSchemaVersion: 1,
       });
-      // 1350 showings were written before the window. The oldest are more
-      // than 400 days old, beyond what the label job reads back (in
-      // production it labels a showing while it is recent), so fewer are
-      // fitted on.
-      expect(model.trainRows).toBeGreaterThan(900);
-      expect(model.trainRows).toBeLessThanOrEqual(1350);
+      // 1350 showings were written before the window, nearly all with a
+      // settled label by now. (Other suites share the database, so a few of
+      // theirs are fitted on too.)
+      expect(model.trainRows).toBeGreaterThan(1200);
       // Fitted on nothing newer than the start of the evaluation window.
-      expect(model.dataCutoff).toEqual(ago(270));
+      expect(model.dataCutoff).toEqual(ago(335));
       expect(artefactHash(model.artefact)).toBe(model.artefactSha256);
       const weights = (model.artefact as { weights: number[] }).weights;
       // It found what the rules miss.
@@ -426,8 +430,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
       expect(evaluation).toMatchObject({
         look: 1,
         gateVersion: 'gate-v1',
-        windowFrom: ago(270),
-        windowTo: ago(180),
+        windowFrom: ago(335),
+        windowTo: ago(245),
       });
       const result = evaluation.result as {
         observed: number;
@@ -901,6 +905,119 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
     });
   });
 
+  describe('what a person decided, the matcher does not undo', () => {
+    it('a territory taken off the learned ranker by hand needs approval again', async () => {
+      const made = await seedOtherCentre();
+      const { territoryId } = made;
+      const model = await db().matchModel.findFirstOrThrow({
+        where: { status: 'ACTIVE' },
+      });
+      await db().matchPolicyState.create({
+        data: {
+          territoryId,
+          mode: 'LEARNED',
+          activeModelId: model.id,
+          firstPromotionApprovedAt: ago(100),
+          firstPromotionApprovedById: staffId,
+        },
+      });
+      const res = await request(http)
+        .patch(`/matching/policy/${territoryId}`)
+        .set(as(root))
+        .send({ expectedVersion: 1, mode: 'RULES' })
+        .expect(200);
+      expect(res.body).toMatchObject({ mode: 'RULES' });
+      const state = await policy(territoryId);
+      // Without this the next passing model would be promoted here with
+      // nobody asked: the approval on record was for a ranker a person has
+      // since switched off.
+      expect(state.firstPromotionApprovedAt).toBeNull();
+      expect(state.firstPromotionApprovedById).toBeNull();
+      expect(await events(territoryId)).toEqual(['DEMOTED']);
+    });
+
+    it('a request that a later look does not support is withdrawn, and can no longer be approved', async () => {
+      const { territoryId } = territories[2];
+      const stale = await pending(territoryId);
+      expect(stale).not.toBeNull();
+      // A look much later: the window it judges on holds no showings, so it
+      // cannot pass.
+      const later = new Date(NOW.getTime() + 400 * DAY);
+      const outcome = await runLearningCycle(db(), {
+        now: later,
+        seed: seedOf('cycle-late'),
+      });
+      expect(outcome).toMatchObject({
+        status: 'evaluated',
+        look: 2,
+        passed: false,
+      });
+      if (outcome.status === 'evaluated')
+        expect(outcome.reasons).toContain('TOO_FEW_OBSERVED');
+      expect(await pending(territoryId)).toBeNull();
+      expect(
+        (
+          await db().matchPromotion.findUniqueOrThrow({
+            where: { id: stale!.id },
+          })
+        ).status,
+      ).toBe('SUPERSEDED');
+      const res = await request(http)
+        .post(`/matching/promotions/${stale!.id}/approve`)
+        .set(as(ops))
+        .send({})
+        .expect(409);
+      expect(res.body).toMatchObject({ code: 'PROMOTION_ALREADY_DECIDED' });
+    });
+
+    it('a monthly job that died is taken up again; one that finished or is running is not', async () => {
+      const period = '2031-01';
+      const at = new Date('2031-01-02T00:00:00Z');
+      expect(await claimRun(db(), 'test-run', period, at)).toBe(true);
+      // Still running, as far as anyone can tell.
+      expect(
+        await claimRun(
+          db(),
+          'test-run',
+          period,
+          new Date(at.getTime() + 60_000),
+        ),
+      ).toBe(false);
+      // Seven hours on, with no result: it died.
+      const retry = new Date(at.getTime() + 7 * 3_600_000);
+      expect(await claimRun(db(), 'test-run', period, retry)).toBe(true);
+      await db().matchRun.update({
+        where: { kind_period: { kind: 'test-run', period } },
+        data: { finishedAt: retry },
+      });
+      expect(
+        await claimRun(
+          db(),
+          'test-run',
+          period,
+          new Date(retry.getTime() + 9 * 3_600_000),
+        ),
+      ).toBe(false);
+    });
+
+    it('a reader who may only look sees the pooled figures of an evaluation, not each territory’s', async () => {
+      const forOps = await request(http)
+        .get('/matching/evaluations')
+        .set(as(ops))
+        .expect(200);
+      const forManager = await request(http)
+        .get('/matching/evaluations')
+        .set(as(manager))
+        .expect(200);
+      const oldest = (b: unknown) =>
+        (b as { items: { result: Record<string, unknown> }[] }).items.at(-1)!
+          .result;
+      expect(oldest(forOps.body)).toHaveProperty('perTerritory');
+      expect(oldest(forManager.body)).not.toHaveProperty('perTerritory');
+      expect(oldest(forManager.body)).toHaveProperty('uplift');
+    });
+  });
+
   describe('what the database itself refuses', () => {
     it('changing a model after it is written, or reviving a corrupt one', async () => {
       const model = await db().matchModel.findFirstOrThrow({
@@ -952,8 +1069,14 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
           data: { status: 'APPROVED' },
         }),
       ).rejects.toThrow(/decided once/);
-      const open = await db().matchPromotion.findFirstOrThrow({
-        where: { status: 'PENDING' },
+      const open = await db().matchPromotion.create({
+        data: {
+          territoryId: decided.territoryId,
+          modelId: decided.modelId,
+          evaluationId: decided.evaluationId,
+          openKey: `promo:${decided.territoryId}`,
+          requestedAt: NOW,
+        },
       });
       await expect(
         db().matchPromotion.create({

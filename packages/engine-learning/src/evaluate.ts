@@ -1,6 +1,6 @@
 import { rngFromSeed } from '@ursainyk/engine-matching';
 import { fitResidualLogit, type FitRow } from './fit';
-import { dot, sigmoid } from './linalg';
+import { dot, normalQuantile, sigmoid } from './linalg';
 import type { LinearArtefact } from './artefact';
 
 // Judging a ranker on slates it did not draw (ADR-0021).
@@ -54,6 +54,15 @@ export const rulesScorer: Scorer = (item) => item.ruleScore;
 
 export function artefactScorer(artefact: LinearArtefact, alpha: number): Scorer {
   return (item) => item.ruleScore + alpha * dot(artefact.weights, item.features);
+}
+
+/** A bootstrap quantile is read only with at least this many draws below it. */
+const MIN_TAIL_DRAWS = 20;
+
+function std(xs: readonly number[]): number {
+  if (xs.length < 2) return Number.POSITIVE_INFINITY;
+  const m = xs.reduce((a, x) => a + x, 0) / xs.length;
+  return Math.sqrt(xs.reduce((a, x) => a + (x - m) * (x - m), 0) / (xs.length - 1));
 }
 
 /** Bootstrap rounds for each territory's own bound. */
@@ -126,7 +135,15 @@ export interface Evaluation {
   uplift: number;
   /** uplift / rules value; 0 when rules' value is 0. */
   upliftRel: number;
-  /** One-sided lower bound on the uplift at `alpha`, by cluster bootstrap. */
+  /** Standard error of the uplift, by cluster bootstrap. */
+  upliftSe: number;
+  /**
+   * One-sided lower bound on the uplift at `alpha`. The bootstrap's own
+   * quantile while it has draws enough in the tail to give one; beyond
+   * that, uplift − z × se. A late look is tested at a level so small that a
+   * few thousand draws cannot resolve it, and reading the smallest draw
+   * instead would quietly test at a much easier level.
+   */
   upliftLowerBound: number;
   alpha: number;
   /** The same uplift by the doubly-robust estimate. */
@@ -142,11 +159,10 @@ export interface Evaluation {
     uplift: number;
     rulesValue: number;
     /**
-     * One-sided upper bound on this territory's uplift (99%), by bootstrap
-     * over its own weeks. Below zero means the territory is worse under the
-     * target beyond what its few showings could produce by chance.
+     * Standard error of this territory's uplift, by bootstrap over its own
+     * weeks. Infinite when it has too few weeks to give one.
      */
-    upliftUpperBound: number;
+    upliftSe: number;
   }[];
 }
 
@@ -229,10 +245,13 @@ export function evaluatePolicy(
     draws.push(mean(t) - mean(r));
   }
   draws.sort((a, b) => a - b);
+  const upliftSe = std(draws);
   const upliftLowerBound =
     draws.length === 0
       ? Number.NEGATIVE_INFINITY
-      : draws[Math.min(draws.length - 1, Math.floor(opts.alpha * draws.length))];
+      : opts.alpha * draws.length >= MIN_TAIL_DRAWS
+        ? draws[Math.floor(opts.alpha * draws.length)]
+        : uplift - normalQuantile(1 - opts.alpha) * upliftSe;
 
   return {
     slates: log.length,
@@ -242,6 +261,7 @@ export function evaluatePolicy(
     rules: { value: mean(total.rules), acceptRate: acceptRate(total.rules), ess: ess(total.rules), observed: total.rules.observed },
     uplift,
     upliftRel: mean(total.rules) > 0 ? uplift / mean(total.rules) : 0,
+    upliftSe,
     upliftLowerBound,
     alpha: opts.alpha,
     drUplift: doublyRobustUplift(log, targetSets, rulesSets, opts.folds ?? 5, opts.l2 ?? 1),
@@ -261,16 +281,12 @@ export function evaluatePolicy(
           }
           local.push(mean(t) - mean(r));
         }
-        local.sort((a, b) => a - b);
         return {
           territoryId,
           observed: s.rules.observed,
           uplift: mean(s.target) - mean(s.rules),
           rulesValue: mean(s.rules),
-          upliftUpperBound:
-            local.length === 0
-              ? Number.POSITIVE_INFINITY
-              : local[Math.min(local.length - 1, Math.ceil(0.99 * local.length) - 1)],
+          upliftSe: own.length >= 2 ? std(local) : Number.POSITIVE_INFINITY,
         };
       }),
   };
@@ -311,9 +327,12 @@ function doublyRobustUplift(
     log.forEach((slate, i) => {
       if (i % f !== fold) return;
       slate.items.forEach((item, index) => {
+        // A showing with no observed reward is left out altogether, as it is
+        // in the other estimate: counting it with no correction would treat
+        // it as never shown and pull the figure toward the model's guess.
+        if (item.shown && item.reward === null) return;
         const q = predict(item);
-        const correction =
-          item.shown && item.reward !== null ? (item.reward - q) / item.propensity : 0;
+        const correction = item.shown ? (item.reward! - q) / item.propensity : 0;
         if (targetSets[i].has(index)) {
           tNum += q + correction;
           tDen++;

@@ -60,9 +60,47 @@ export async function closeOpenAutoSuggestions(
 
 /** Suggestions nobody decided before their time ran out become EXPIRED. */
 export async function expireDueSuggestions(db: Db, now: Date): Promise<number> {
-  return withGlobalScope(db, (tx) =>
-    closeOpenAutoSuggestions(tx, { expiresAt: { lte: now } }, 'EXPIRED', null, now),
+  return withGlobalScope(
+    db,
+    (tx) => closeOpenAutoSuggestions(tx, { expiresAt: { lte: now } }, 'EXPIRED', null, now),
+    { timeout: 20_000, maxWait: 20_000 },
   );
+}
+
+/**
+ * Someone has joined a job: the matcher's other open suggestions for them
+ * are taken back, with the reason. Left alone they would sit until they
+ * lapsed and be read as "ignored by the centre", when in truth the person
+ * was no longer available; and a centre could still accept one.
+ *
+ * @returns the requirements that lost a suggestion, to be looked at again
+ */
+export async function withdrawForPlacedCandidate(
+  db: Db,
+  candidateId: string,
+  exceptRequirementId: string,
+  now: Date,
+): Promise<string[]> {
+  return withGlobalScope(db, async (tx) => {
+    const others = await tx.matchSuggestion.findMany({
+      where: {
+        candidateId,
+        requirementId: { not: exceptRequirementId },
+        status: 'SUGGESTED',
+        source: 'AUTO',
+      },
+      select: { requirementId: true },
+    });
+    if (others.length === 0) return [];
+    await closeOpenAutoSuggestions(
+      tx,
+      { candidateId, requirementId: { not: exceptRequirementId } },
+      'WITHDRAWN',
+      'CANDIDATE_PLACED',
+      now,
+    );
+    return others.map((s) => s.requirementId);
+  });
 }
 
 /** Ask for a requirement's suggestions to be looked at again. Idempotent. */

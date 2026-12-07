@@ -333,22 +333,26 @@ model Candidate {
   createdById String?
   status      CandidateStatus @default(DRAFT)
 
-  name              String
-  phone             String
-  languages         String[]
-  qualification     String?
-  educationLevel    String?
-  totalExpMonths    Int?
-  relevantExpMonths Int?
-  city              String?
-  pincode           String?
-  locationFlexible  Boolean?
+  name                 String
+  phone                String
+  languages            String[]
+  qualification        String?
+  educationLevel       String?
+  totalExpMonths       Int?
+  relevantExpMonths    Int?
+  city                 String?
+  pincode              String?
+  locationFlexible     Boolean?
   /// Full structured profile (guided form now; parser output later, ADR-0008).
-  profile           Json?
-  score             Int?
-  scoreBreakdown    Json?
+  profile              Json?
+  score                Int?
+  scoreBreakdown       Json?
   /// When the Reviewer approved the profile. Null until then.
-  approvedAt        DateTime?
+  approvedAt           DateTime?
+  /// Set when the person's matching data is erased (ADR-0021). From then on
+  /// the matcher may still suggest them, but logs nothing derived from them
+  /// and learns nothing from them.
+  matchingDataErasedAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1026,6 +1030,8 @@ model MatchRefreshRequest {
   requestedAt   DateTime @default(now())
   /// What asked for it: an event name, 'sweep', or 'manual'.
   reason        String
+  /// Times looking at it has failed. It is dropped after a few.
+  attempts      Int      @default(0)
 }
 
 /// Every change to a territory's matcher state. Append-only.

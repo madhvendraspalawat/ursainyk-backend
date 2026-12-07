@@ -101,14 +101,28 @@ export class DecisionService {
     subjectId: string,
     requestedBy: string,
   ): Promise<number> {
-    // Free text written about the person outside the decision rows.
+    // What the matcher holds about the person (ADR-0021). This runs before
+    // the pseudonym lookup: it must happen even for someone the decision
+    // log has never seen.
     if (subjectType === 'candidate')
-      await withGlobalScope(this.prisma.db, (tx) =>
-        tx.matchSuggestion.updateMany({
-          where: { candidateId: subjectId, dismissNote: { not: null } },
-          data: { dismissNote: null },
-        }),
-      );
+      await withGlobalScope(this.prisma.db, async (tx) => {
+        // From now on the matcher logs nothing derived from them and learns
+        // nothing from them. They can still be suggested for jobs.
+        await tx.candidate.updateMany({
+          where: { id: subjectId, matchingDataErasedAt: null },
+          data: { matchingDataErasedAt: new Date() },
+        });
+        // Free text about them, and the reasons shown with their
+        // suggestions (derived from their profile).
+        await tx.matchSuggestion.updateMany({
+          where: { candidateId: subjectId },
+          data: { dismissNote: null, explanation: Prisma.DbNull },
+        });
+        // Their labels: how long they stayed in each job they were shown for.
+        await tx.matchReward.deleteMany({
+          where: { exposure: { suggestion: { candidateId: subjectId } } },
+        });
+      });
 
     const pseudonym = await this.prisma.db.subjectPseudonym.findUnique({
       where: { subjectType_subjectId: { subjectType, subjectId } },

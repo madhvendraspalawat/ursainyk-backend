@@ -14,6 +14,7 @@ import {
   GATE_REASONS,
   GATE_V1,
   learnedRanker,
+  normalQuantile,
   promotionGate,
   rollbackDecision,
   ROLLBACK_V1,
@@ -167,6 +168,40 @@ test('a censored showing counts for nothing, either way', () => {
   near(e.rules.value, 2);
 });
 
+test('at a level too small for the bootstrap to resolve, the bound is uplift − z × se, not the smallest draw', () => {
+  const log = Array.from({ length: 60 }, (_, i) =>
+    slate(
+      [
+        item({ ruleScore: 0.9, baseRank: 1, propensity: 0.9, shown: true, reward: i % 4 }),
+        item({ ruleScore: 0.2, baseRank: 2, propensity: 0.1, shown: i % 3 === 0, reward: i % 3 === 0 ? 3 : null, features: zeros().map((_, j) => (j === 0 ? 1 : 0)) }),
+      ],
+      1,
+      `c${i % 12}`,
+    ),
+  );
+  const w = zeros();
+  w[0] = 5;
+  const scorer = artefactScorer(artefact(w), 1);
+  // Look 12: 0.1 × 6 / (π² × 144) ≈ 0.00042. 2000 draws have none to spare there.
+  const tiny = alphaForLook(12, 0.1);
+  const e = evaluatePolicy(log, scorer, { alpha: tiny, seed: seedOf('tiny') });
+  near(e.upliftLowerBound, e.uplift - normalQuantile(1 - tiny) * e.upliftSe, 1e-12);
+  // A stricter level gives a lower bound, all the way down.
+  const stricter = evaluatePolicy(log, scorer, { alpha: tiny / 100, seed: seedOf('tiny') });
+  assert.ok(stricter.upliftLowerBound < e.upliftLowerBound);
+  // At an ordinary level the bootstrap's own quantile is used.
+  const usual = evaluatePolicy(log, scorer, { alpha: 0.05, seed: seedOf('tiny') });
+  assert.ok(usual.upliftLowerBound > e.upliftLowerBound);
+});
+
+test('normal quantile at known points', () => {
+  near(normalQuantile(0.5), 0, 1e-9);
+  near(normalQuantile(0.975), 1.959964, 1e-6);
+  near(normalQuantile(0.99), 2.326348, 1e-6);
+  near(normalQuantile(0.0001), -3.719016, 1e-6);
+  assert.throws(() => normalQuantile(0));
+});
+
 test('an empty log evaluates to nothing and cannot pass the gate', () => {
   const e = evaluatePolicy([], rulesScorer, EVAL);
   assert.equal(e.observed, 0);
@@ -205,6 +240,7 @@ test('the gate constants', () => {
     maxAcceptDropRel: 0.1,
     territoryMinObserved: 100,
     territoryMaxDropRel: 0.1,
+    territoryAlpha: 0.01,
   });
 });
 
@@ -225,11 +261,12 @@ const passing = (): Evaluation => ({
   rules: { value: 0.6, acceptRate: 0.3, ess: 1500, observed: 1700 },
   uplift: 0.06,
   upliftRel: 0.1,
+  upliftSe: 0.02,
   upliftLowerBound: 0.01,
   alpha: 0.06,
   drUplift: 0.04,
   disagreement: { observed: 80, joined: 20 },
-  perTerritory: [{ territoryId: 't', observed: 300, uplift: 0.05, rulesValue: 0.6, upliftUpperBound: 0.2 }],
+  perTerritory: [{ territoryId: 't', observed: 300, uplift: 0.05, rulesValue: 0.6, upliftSe: 0.05 }],
 });
 
 test('an evaluation that meets every condition passes', () => {
@@ -245,7 +282,7 @@ test('each condition, failed alone, is named', () => {
     ['UPLIFT_NOT_CERTAIN', { upliftLowerBound: 0 }],
     ['ESTIMATES_DISAGREE', { drUplift: -0.001 }],
     ['ACCEPT_RATE_DROPS', { target: { ...passing().target, acceptRate: 0.26 } }],
-    ['A_TERRITORY_DOES_WORSE', { perTerritory: [{ territoryId: 't', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftUpperBound: -0.01 }] }],
+    ['A_TERRITORY_DOES_WORSE', { perTerritory: [{ territoryId: 't', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftSe: 0.03 }] }],
   ];
   assert.deepEqual(cases.map(([reason]) => reason), [...GATE_REASONS]);
   for (const [reason, over] of cases)
@@ -257,12 +294,29 @@ test('each condition, failed alone, is named', () => {
 });
 
 test('a territory is held against the model only when it is clearly worse, and large enough to say so', () => {
-  const worse = { territoryId: 't', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftUpperBound: -0.01 };
+  // One territory judged: z = 2.326 (1% one-sided). −0.1 + 2.326 × 0.03 < 0.
+  const worse = { territoryId: 't', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftSe: 0.03 };
   const with_ = (t: object) => promotionGate({ ...passing(), perTerritory: [{ ...worse, ...t }] }).passed;
   assert.equal(with_({}), false);
   assert.equal(with_({ observed: 99 }), true); // too few showings to judge
-  assert.equal(with_({ upliftUpperBound: 0.02 }), true); // could be chance
-  assert.equal(with_({ uplift: -0.05 }), true); // within a tenth of rules
+  assert.equal(with_({ upliftSe: 0.05 }), true); // could be chance: −0.1 + 2.326 × 0.05 > 0
+  assert.equal(with_({ uplift: -0.05, upliftSe: 0.01 }), true); // within a tenth of rules
+  assert.equal(with_({ upliftSe: Number.POSITIVE_INFINITY }), true); // too few weeks to say
+});
+
+test('thirty territories share one level: what flags one alone does not flag it among thirty', () => {
+  // Alone, z = 2.326 and −0.1 + 2.326 × 0.04 < 0: flagged. Among thirty,
+  // z = 3.40 and −0.1 + 3.40 × 0.04 > 0: not flagged. Checked one by one at
+  // 1% each, thirty territories would veto a good model one look in four.
+  const borderline = { territoryId: 't0', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftSe: 0.04 };
+  const others = Array.from({ length: 29 }, (_, i) => ({
+    territoryId: `t${i + 1}`, observed: 300, uplift: 0.05, rulesValue: 0.6, upliftSe: 0.05,
+  }));
+  assert.equal(promotionGate({ ...passing(), perTerritory: [borderline] }).passed, false);
+  assert.equal(promotionGate({ ...passing(), perTerritory: [borderline, ...others] }).passed, true);
+  // One that is far worse is still caught among thirty.
+  const far = { ...borderline, uplift: -0.3, upliftSe: 0.04 };
+  assert.deepEqual(promotionGate({ ...passing(), perTerritory: [far, ...others] }).reasons, ['A_TERRITORY_DOES_WORSE']);
 });
 
 // ── Rollback ────────────────────────────────────────────────────────────────
@@ -292,6 +346,9 @@ test('arms that do alike: no rollback', () => {
   assert.deepEqual(rollbackDecision(arm({}), arm({})), { rollback: false, reasons: [] });
   // A little worse is not enough.
   assert.equal(rollbackDecision(arm({ accepted: 74 }), arm({})).rollback, false);
+  // Nor is a difference that would pass one test at 5% but not three
+  // together: 63 of 200 against 80 of 200 is p ≈ 0.03.
+  assert.equal(rollbackDecision(arm({ accepted: 63 }), arm({})).rollback, false);
 });
 
 test('a clearly lower accept rate rolls back', () => {
@@ -306,6 +363,10 @@ test('too few decisions in either arm: no verdict on accept rate', () => {
 test('centres letting the learned arm lapse rolls back', () => {
   // Holdout: 200 of 240 decided (83%). Learned: 200 of 300 (67%).
   assert.deepEqual(rollbackDecision(arm({ lapsed: 100 }), arm({})).reasons, ['CENTRES_IGNORING_IT']);
+  // A gap just over the threshold that could be chance is not enough:
+  // 100 of 140 decided against 100 of 122 is p ≈ 0.023, above a third of 5%.
+  const few = { decided: 100, accepted: 40 };
+  assert.equal(rollbackDecision(arm({ ...few, lapsed: 40 }), arm({ ...few, lapsed: 22 })).rollback, false);
 });
 
 test('clearly fewer months worked rolls back, once enough have settled', () => {

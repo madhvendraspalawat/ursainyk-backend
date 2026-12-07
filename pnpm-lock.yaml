@@ -189,6 +189,9 @@ importers:
       '@sentry/node':
         specifier: ^11.23.0
         version: 11.23.0(webpack@5.106.2(esbuild@0.28.2)(uglify-js@3.19.3))
+      '@ursainyk/contracts':
+        specifier: workspace:^
+        version: link:../../packages/contracts
       '@ursainyk/db':
         specifier: workspace:^
         version: link:../../packages/db

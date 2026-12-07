@@ -1,3 +1,4 @@
+import { normaliseLanguages } from '@ursainyk/contracts';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Worker, type Job } from 'bullmq';
 import type IORedis from 'ioredis';
@@ -122,6 +123,11 @@ async function applyProposal(
       where: { id: candidateId },
       data: {
         ...proposal,
+        // Stored as codes, like every other way languages are written:
+        // matching compares them with a requirement's codes.
+        ...(Array.isArray(proposal.languages) && {
+          languages: normaliseLanguages(proposal.languages as string[]),
+        }),
         // Raw parser output kept verbatim for the Reviewer diff + training set (ADR-0012).
         profile: { parser: parserName, confidence, parsed: fields },
       },

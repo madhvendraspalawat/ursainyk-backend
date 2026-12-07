@@ -1,7 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import type { MatchMetricsQuery } from '@ursainyk/contracts';
 import { withGlobalScope, type MatchArm } from '@ursainyk/db';
-import { addDays, istDate, istNoon } from '@ursainyk/engine-billing';
+import {
+  addDays,
+  istDate,
+  istNoon,
+  nextPeriodStart,
+  periodOf,
+  previousPeriod,
+} from '@ursainyk/engine-billing';
 import { canPermission } from '@ursainyk/rbac';
 import { Clock } from '../../common/clock';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -55,8 +62,23 @@ export class MatchMetricsService {
   ) {}
 
   async metrics(actor: AuthUser, q: MatchMetricsQuery) {
-    const to = q.to ?? istDate(this.clock.now());
-    const from = q.from ?? addDays(to, -DEFAULT_DAYS);
+    const full = canPermission(actor.roles, 'matching_policy:update');
+    let to = q.to ?? istDate(this.clock.now());
+    let from = q.from ?? addDays(to, -DEFAULT_DAYS);
+    if (!full) {
+      // A reader who may only look gets whole, finished calendar months.
+      // With any window allowed, two windows a day apart would give away
+      // exactly the small count that is being withheld.
+      const lastFinished = previousPeriod(periodOf(this.clock.now()));
+      const lastDay = istDate(
+        new Date(nextPeriodStart(lastFinished).getTime() - 1),
+      );
+      if (to > lastDay) to = lastDay;
+      else
+        to = istDate(new Date(nextPeriodStart(to.slice(0, 7)).getTime() - 1));
+      if (from > to) from = to;
+      from = `${from.slice(0, 7)}-01`;
+    }
     const window = { gte: startOfDay(from), lt: startOfDay(addDays(to, 1)) };
     const territory = q.territoryId && { territoryId: q.territoryId };
 
@@ -130,7 +152,6 @@ export class MatchMetricsService {
       }
     }
 
-    const full = canPermission(actor.roles, 'matching_policy:update');
     const items = [...rows.values()]
       .sort(
         (a, b) =>
@@ -151,9 +172,15 @@ export class MatchMetricsService {
             out.suppressed = true;
           }
         }
-        // A mean over a withheld count would give the count away.
-        if (out.matured === null || out.rewardMonths === null)
+        // A withheld count must not be recoverable from the others: the
+        // totals it is part of are withheld with it, and so is a mean that
+        // would give it away.
+        if (out.suppressed) {
+          out.shown = null;
+          out.matured = null;
+          out.rewardMonths = null;
           out.meanReward = null;
+        }
         return out;
       });
     return { from, to, items };

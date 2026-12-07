@@ -1,6 +1,6 @@
 import { withGlobalScope, type Db } from '@ursainyk/db';
 import { generateForRequirement, type GenerateOutcome } from './generate';
-import { expireDueSuggestions } from './lifecycle';
+import { expireDueSuggestions, withdrawForPlacedCandidate } from './lifecycle';
 
 /**
  * The events that can change who should be suggested for a requirement
@@ -39,35 +39,58 @@ export async function noteRequirementsForEvent(
   payload: unknown,
   now: Date,
 ): Promise<number> {
-  const requirementIds = await withGlobalScope(db, async (tx) => {
-    if (eventType.startsWith('requirement.')) {
-      const id = idOf(payload, 'requirementId');
-      return id ? [id] : [];
-    }
-    if (eventType === 'candidate.approved') {
-      // A new candidate may suit any open requirement in their territory.
-      const id = idOf(payload, 'candidateId');
-      if (!id) return [];
-      const candidate = await tx.candidate.findUnique({
+  const found = await withGlobalScope(
+    db,
+    async (
+      tx,
+    ): Promise<{
+      ids: string[];
+      joined: { candidateId: string; requirementId: string } | null;
+    }> => {
+      if (eventType.startsWith('requirement.')) {
+        const id = idOf(payload, 'requirementId');
+        return { ids: id ? [id] : [], joined: null };
+      }
+      if (eventType === 'candidate.approved') {
+        // A new candidate may suit any open requirement in their territory.
+        const id = idOf(payload, 'candidateId');
+        if (!id) return { ids: [], joined: null };
+        const candidate = await tx.candidate.findUnique({
+          where: { id },
+          select: { territoryId: true },
+        });
+        if (!candidate?.territoryId) return { ids: [], joined: null };
+        const open = await tx.requirement.findMany({
+          where: { territoryId: candidate.territoryId, status: 'OPEN' },
+          select: { id: true },
+        });
+        return { ids: open.map((r) => r.id), joined: null };
+      }
+      // placement.joined, verification.*: a seat was taken or freed.
+      const id = idOf(payload, 'placementId');
+      if (!id) return { ids: [], joined: null };
+      const placement = await tx.placement.findUnique({
         where: { id },
-        select: { territoryId: true },
+        select: { requirementId: true, candidateId: true },
       });
-      if (!candidate?.territoryId) return [];
-      const open = await tx.requirement.findMany({
-        where: { territoryId: candidate.territoryId, status: 'OPEN' },
-        select: { id: true },
-      });
-      return open.map((r) => r.id);
-    }
-    // placement.joined, verification.*: a seat was taken or freed.
-    const id = idOf(payload, 'placementId');
-    if (!id) return [];
-    const placement = await tx.placement.findUnique({
-      where: { id },
-      select: { requirementId: true },
-    });
-    return placement ? [placement.requirementId] : [];
-  });
+      if (!placement) return { ids: [], joined: null };
+      return {
+        ids: [placement.requirementId],
+        joined: eventType === 'placement.joined' ? placement : null,
+      };
+    },
+  );
+  const requirementIds = [...found.ids];
+  // The person is no longer available to anyone else.
+  if (found.joined)
+    requirementIds.push(
+      ...(await withdrawForPlacedCandidate(
+        db,
+        found.joined.candidateId,
+        found.joined.requirementId,
+        now,
+      )),
+    );
   return noteRequirements(db, requirementIds, eventType, now);
 }
 
@@ -77,13 +100,22 @@ async function noteRequirements(
   reason: string,
   now: Date,
 ): Promise<number> {
-  if (requirementIds.length === 0) return 0;
-  // An existing note stands: the requirement is already due a look.
-  const { count } = await db.matchRefreshRequest.createMany({
-    data: requirementIds.map((requirementId) => ({ requirementId, reason, requestedAt: now })),
-    skipDuplicates: true,
+  const ids = [...new Set(requirementIds)];
+  if (ids.length === 0) return 0;
+  const existing = await db.matchRefreshRequest.findMany({
+    where: { requirementId: { in: ids } },
+    select: { requirementId: true },
   });
-  return count;
+  // A note that is already there is RENEWED: its time moves forward. A round
+  // that is looking at the requirement right now clears only the note it
+  // read, so news that arrives meanwhile is not lost with it.
+  for (const requirementId of ids)
+    await db.matchRefreshRequest.upsert({
+      where: { requirementId },
+      create: { requirementId, reason, requestedAt: now },
+      update: { reason, requestedAt: now },
+    });
+  return ids.length - existing.length;
 }
 
 /**
@@ -105,6 +137,9 @@ export async function noteAllOpenRequirements(db: Db, now: Date): Promise<number
   });
   return noteRequirements(db, ids, 'sweep', now);
 }
+
+/** Tries before a note that keeps failing is dropped. */
+export const MAX_NOTE_ATTEMPTS = 5;
 
 export interface RoundResult {
   expired: number;
@@ -145,10 +180,23 @@ export async function runMatchingRound(
     } catch (error) {
       result.failed++;
       opts.onError?.(note.requirementId, error);
+      // A note that keeps failing must not hold up the others: it goes to
+      // the back of the line, and after a few tries it is dropped. The
+      // nightly sweep will note the requirement again.
+      if (note.attempts + 1 >= MAX_NOTE_ATTEMPTS)
+        await db.matchRefreshRequest.deleteMany({
+          where: { requirementId: note.requirementId, requestedAt: note.requestedAt },
+        });
+      else
+        await db.matchRefreshRequest.updateMany({
+          where: { requirementId: note.requirementId, requestedAt: note.requestedAt },
+          data: { attempts: { increment: 1 }, requestedAt: now },
+        });
       continue;
     }
     result.looked++;
     if (outcome.status === 'generated') result.generated++;
+    // Only the note that was read: one renewed meanwhile stays.
     await db.matchRefreshRequest.deleteMany({
       where: { requirementId: note.requirementId, requestedAt: note.requestedAt },
     });

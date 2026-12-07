@@ -42,14 +42,18 @@ export class MatchPromotionsController {
 
   @Get('promotions')
   @Require('matching_policy:read')
-  list(@Query() query: unknown) {
-    return this.promotions.list(MatchPromotionListQuerySchema.parse(query));
+  list(@Query() query: unknown, @CurrentUser() actor: AuthUser) {
+    return this.promotions.list(
+      actor,
+      MatchPromotionListQuerySchema.parse(query),
+    );
   }
 
   @Get('evaluations')
   @Require('matching_policy:read')
-  evaluations(@Query() query: unknown) {
+  evaluations(@Query() query: unknown, @CurrentUser() actor: AuthUser) {
     return this.promotions.evaluations(
+      actor,
       MatchEvaluationListQuerySchema.parse(query),
     );
   }

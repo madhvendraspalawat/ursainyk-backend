@@ -22,6 +22,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1116.0",
     "@sentry/node": "^11.23.0",
+    "@ursainyk/contracts": "workspace:^",
     "@ursainyk/db": "workspace:^",
     "@ursainyk/engine-billing": "workspace:^",
     "@ursainyk/env": "workspace:^",
