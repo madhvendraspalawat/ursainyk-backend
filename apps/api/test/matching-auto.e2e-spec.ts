@@ -5,6 +5,9 @@ import { SYSTEM_MATCHER_ID, withGlobalScope } from '@ursainyk/db';
 import {
   expireDueSuggestions,
   generateForRequirement,
+  noteAllOpenRequirements,
+  noteRequirementsForEvent,
+  runMatchingRound,
 } from '@ursainyk/matching';
 import {
   createApp,
@@ -562,6 +565,204 @@ describe('matching: the matcher (e2e)', () => {
         )
         .set('authorization', `Bearer ${ops}`)
         .expect(404);
+    });
+  });
+
+  describe('events and rounds', () => {
+    const notes = (requirementIds: string[]) =>
+      db().matchRefreshRequest.findMany({
+        where: { requirementId: { in: requirementIds } },
+      });
+    /** Notes are shared by every suite; a round here looks only at its own. */
+    const clearNotes = () => db().matchRefreshRequest.deleteMany({});
+
+    it('a requirement event notes that requirement; delivered twice, one note', async () => {
+      const w = await world();
+      const r = await requirement(w);
+      const payload = { requirementId: r, changed: ['headcount'] };
+      expect(
+        await noteRequirementsForEvent(
+          db(),
+          'requirement.updated',
+          payload,
+          NOW,
+        ),
+      ).toBe(1);
+      expect(
+        await noteRequirementsForEvent(
+          db(),
+          'requirement.updated',
+          payload,
+          NOW,
+        ),
+      ).toBe(0);
+      expect(await notes([r])).toHaveLength(1);
+    });
+
+    it('an approved candidate notes every open requirement in their territory, and no other', async () => {
+      const w = await world();
+      const elsewhere = await world();
+      const a = await requirement(w);
+      const b = await requirement(w);
+      const closed = await requirement(w, { status: 'CLOSED' });
+      const far = await requirement(elsewhere);
+      const person = await candidate(w);
+      await noteRequirementsForEvent(
+        db(),
+        'candidate.approved',
+        { candidateId: person },
+        NOW,
+      );
+      const noted = (await notes([a, b, closed, far]))
+        .map((n) => n.requirementId)
+        .sort();
+      expect(noted).toEqual([a, b].sort());
+    });
+
+    it('a join or a verification notes the placement’s requirement', async () => {
+      const w = await world();
+      const r = await requirement(w);
+      const person = await candidate(w);
+      const placement = await withGlobalScope(db(), (tx) =>
+        tx.placement.create({
+          data: {
+            candidateId: person,
+            requirementId: r,
+            territoryId: w.territoryId,
+            stage: 'JOINED',
+            joinedAt: NOW,
+          },
+        }),
+      );
+      for (const event of [
+        'placement.joined',
+        'verification.completed',
+        'verification.corrected',
+      ]) {
+        await db().matchRefreshRequest.deleteMany({
+          where: { requirementId: r },
+        });
+        await noteRequirementsForEvent(
+          db(),
+          event,
+          { placementId: placement.id },
+          NOW,
+        );
+        expect(await notes([r])).toHaveLength(1);
+      }
+    });
+
+    it('an event with nothing to act on notes nothing', async () => {
+      expect(
+        await noteRequirementsForEvent(db(), 'requirement.updated', {}, NOW),
+      ).toBe(0);
+      expect(
+        await noteRequirementsForEvent(
+          db(),
+          'candidate.approved',
+          { candidateId: '00000000-0000-4000-8000-000000000000' },
+          NOW,
+        ),
+      ).toBe(0);
+      expect(
+        await noteRequirementsForEvent(db(), 'placement.joined', null, NOW),
+      ).toBe(0);
+    });
+
+    it('the nightly sweep notes open requirements only where the matcher runs', async () => {
+      const on = await world();
+      const stopped = await world({ killSwitch: true });
+      const off = await seedOtherCentre();
+      const a = await requirement(on);
+      const b = await requirement(stopped);
+      const c = await requirement({
+        territoryId: off.territoryId,
+        centreId: off.centreId,
+        esm: '',
+      });
+      const d = await requirement(on, { status: 'CLOSED' });
+      await noteAllOpenRequirements(db(), NOW);
+      expect((await notes([a, b, c, d])).map((n) => n.requirementId)).toEqual([
+        a,
+      ]);
+    });
+
+    it('a round lapses what is due, looks at what is noted, and clears the notes it handled', async () => {
+      const w = await world();
+      for (let i = 0; i < 4; i++) await candidate(w);
+      const r = await requirement(w);
+      await clearNotes();
+      await noteRequirementsForEvent(
+        db(),
+        'requirement.created',
+        { requirementId: r },
+        NOW,
+      );
+      const round = await runMatchingRound(db(), { now: NOW, limit: 10 });
+      expect(round).toMatchObject({ looked: 1, generated: 1, failed: 0 });
+      expect(await suggestions(r)).toHaveLength(3);
+      expect((await slates(r))[0].trigger).toBe('requirement.created');
+      expect(await notes([r])).toEqual([]);
+      // Nothing noted: a later round only lapses.
+      const idle = await runMatchingRound(db(), { now: later(7), limit: 10 });
+      expect(idle).toMatchObject({ looked: 0, generated: 0 });
+      expect(idle.expired).toBeGreaterThanOrEqual(3);
+    });
+
+    it('a round takes a few at a time, oldest note first', async () => {
+      const w = await world();
+      await candidate(w);
+      const first = await requirement(w);
+      const second = await requirement(w);
+      const third = await requirement(w);
+      await clearNotes();
+      await noteRequirementsForEvent(
+        db(),
+        'requirement.created',
+        { requirementId: first },
+        later(-3),
+      );
+      await noteRequirementsForEvent(
+        db(),
+        'requirement.created',
+        { requirementId: second },
+        later(-2),
+      );
+      await noteRequirementsForEvent(
+        db(),
+        'requirement.created',
+        { requirementId: third },
+        later(-1),
+      );
+      expect(
+        await runMatchingRound(db(), { now: NOW, limit: 2 }),
+      ).toMatchObject({ looked: 2 });
+      expect(
+        (await notes([first, second, third])).map((n) => n.requirementId),
+      ).toEqual([third]);
+    });
+
+    it('a note for a requirement that no longer exists is cleared, and the others are still looked at', async () => {
+      const w = await world();
+      await candidate(w);
+      const good = await requirement(w);
+      const gone = '00000000-0000-4000-8000-00000000dead';
+      await clearNotes();
+      await db().matchRefreshRequest.createMany({
+        data: [
+          { requirementId: gone, reason: 'test', requestedAt: later(-2) },
+          { requirementId: good, reason: 'test', requestedAt: later(-1) },
+        ],
+      });
+      const errors: string[] = [];
+      const round = await runMatchingRound(db(), {
+        now: NOW,
+        limit: 10,
+        onError: (id) => errors.push(id),
+      });
+      expect(round).toMatchObject({ looked: 2, generated: 1, failed: 0 });
+      expect(errors).toEqual([]);
+      expect(await notes([gone, good])).toEqual([]);
     });
   });
 

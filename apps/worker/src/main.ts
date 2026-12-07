@@ -5,7 +5,17 @@ import 'dotenv/config';
 import { Queue } from 'bullmq';
 import { EnvError, loadWorkerEnv } from '@ursainyk/env';
 import { createPrismaClient } from '@ursainyk/db';
-import { NOTIFICATIONS_QUEUE, OutboxRelay, PARSER_QUEUE } from './outbox-relay';
+import {
+  MATCHING_QUEUE,
+  NOTIFICATIONS_QUEUE,
+  OutboxRelay,
+  PARSER_QUEUE,
+} from './outbox-relay';
+import {
+  scheduleMatching,
+  startMatchingEventsWorker,
+  startMatchingRoundsWorker,
+} from './matching-worker';
 import { startParserWorker } from './parser-worker';
 import { scheduleCycles, startCyclesWorker } from './cycles-worker';
 import { startNotificationsWorker } from './notifications-worker';
@@ -28,11 +38,21 @@ async function main() {
   const workerConnection = createRedis();
   const notificationsQueue = new Queue(NOTIFICATIONS_QUEUE, { connection: queueConnection });
   const parserQueue = new Queue(PARSER_QUEUE, { connection: queueConnection });
-  const relay = new OutboxRelay(db, { notifications: notificationsQueue, parser: parserQueue });
+  const matchingQueue = new Queue(MATCHING_QUEUE, { connection: queueConnection });
+  const relay = new OutboxRelay(db, {
+    notifications: notificationsQueue,
+    parser: parserQueue,
+    matching: matchingQueue,
+  });
   const notifications = startNotificationsWorker(workerConnection, db, env);
   const parserWorker = startParserWorker(createRedis(), db, env);
   const cyclesQueue = await scheduleCycles(createRedis());
   const cyclesWorker = startCyclesWorker(createRedis(), db, env);
+  // The matcher (ADR-0021): notes from events, a round every minute, a
+  // nightly sweep. It does nothing in a territory that is not switched on.
+  const matchingEvents = startMatchingEventsWorker(createRedis(), db);
+  const matchingRoundsQueue = await scheduleMatching(createRedis());
+  const matchingRounds = startMatchingRoundsWorker(createRedis(), db);
 
   // A job that fails, and a worker that loses its connection, must leave a
   // line: without these listeners BullMQ records the failure in Redis and
@@ -42,6 +62,8 @@ async function main() {
     notifications,
     parser: parserWorker,
     cycles: cyclesWorker,
+    matching: matchingEvents,
+    'matching-rounds': matchingRounds,
   })) {
     worker.on('failed', (job, error) => {
       log.error('job failed', {
@@ -64,7 +86,7 @@ async function main() {
 
   relay.start();
   log.info('worker started', {
-    queues: ['notifications', 'parser', 'cycles'],
+    queues: ['notifications', 'parser', 'cycles', 'matching', 'matching-rounds'],
   });
 
   // SIGTERM from the orchestrator: finish what is in flight, then exit.
@@ -86,6 +108,10 @@ async function main() {
       await notifications.close();
       await parserWorker.close();
       await cyclesWorker.close();
+      await matchingEvents.close();
+      await matchingRounds.close();
+      await matchingRoundsQueue.close();
+      await matchingQueue.close();
       await cyclesQueue.close();
       await notificationsQueue.close();
       await parserQueue.close();

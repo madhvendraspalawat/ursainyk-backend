@@ -1,13 +1,28 @@
 import { Queue } from 'bullmq';
 import type { Db } from '@ursainyk/db';
+import { isMatchingEvent } from '@ursainyk/matching';
 import { log } from './log';
 
 export const NOTIFICATIONS_QUEUE = 'notifications';
 export const PARSER_QUEUE = 'parser';
+export const MATCHING_QUEUE = 'matching';
 
-/** Event-type routing: parser work is heavy and rate-limited — own queue. */
-export function queueFor(eventType: string): 'parser' | 'notifications' {
-  return eventType.startsWith('document.') ? PARSER_QUEUE : NOTIFICATIONS_QUEUE;
+export type RelayQueue = 'parser' | 'notifications' | 'matching';
+
+/**
+ * Event-type routing. An event may have more than one reader: a candidate's
+ * approval is both a message to the candidate and news for the matcher.
+ *
+ *  - document.*     parser only: heavy and rate-limited, its own queue.
+ *  - requirement.*  matcher only: nobody is notified of these.
+ *  - the rest       notifications, and the matcher too if it reads them.
+ */
+export function queuesFor(eventType: string): RelayQueue[] {
+  if (eventType.startsWith('document.')) return [PARSER_QUEUE];
+  if (eventType.startsWith('requirement.')) return [MATCHING_QUEUE];
+  return isMatchingEvent(eventType)
+    ? [NOTIFICATIONS_QUEUE, MATCHING_QUEUE]
+    : [NOTIFICATIONS_QUEUE];
 }
 
 const BATCH = 50;
@@ -19,6 +34,10 @@ const POLL_MS = 2000;
  * jobId = outbox row id — BullMQ deduplicates on jobId, so a crash between
  * enqueue and markRelayed re-enqueues harmlessly. At-least-once end to end;
  * consumers stay idempotent.
+ *
+ * A row with several readers is marked relayed only once every queue has
+ * it. If one add fails, the row is tried again whole; the queues that
+ * already have it deduplicate on the same jobId.
  */
 export class OutboxRelay {
   private timer?: NodeJS.Timeout;
@@ -26,7 +45,7 @@ export class OutboxRelay {
 
   constructor(
     private readonly db: Db,
-    private readonly queues: Record<'parser' | 'notifications', Queue>,
+    private readonly queues: Record<RelayQueue, Queue>,
   ) {}
 
   start(): void {
@@ -58,17 +77,18 @@ export class OutboxRelay {
           FOR UPDATE SKIP LOCKED`;
         for (const row of rows) {
           try {
-            await this.queues[queueFor(row.eventType)].add(
-              row.eventType,
-              { outboxId: row.id, eventType: row.eventType, payload: row.payload },
-              {
-                jobId: row.id,
-                removeOnComplete: 1000,
-                removeOnFail: false,
-                attempts: 5,
-                backoff: { type: 'exponential', delay: 5000 },
-              },
-            );
+            for (const queue of queuesFor(row.eventType))
+              await this.queues[queue].add(
+                row.eventType,
+                { outboxId: row.id, eventType: row.eventType, payload: row.payload },
+                {
+                  jobId: row.id,
+                  removeOnComplete: 1000,
+                  removeOnFail: false,
+                  attempts: 5,
+                  backoff: { type: 'exponential', delay: 5000 },
+                },
+              );
             await tx.outbox.update({ where: { id: row.id }, data: { relayedAt: new Date() } });
           } catch (e) {
             await tx.outbox.update({

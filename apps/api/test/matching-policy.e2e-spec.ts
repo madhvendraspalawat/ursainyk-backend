@@ -57,15 +57,17 @@ describe('matching policy (e2e)', () => {
   beforeAll(async () => {
     app = await createApp();
     http = app.getHttpServer();
-    // Own ESM Manager: the auth suite switches two-factor on for the seed one.
+    // Own ESM Manager and Sales user: the auth suite switches two-factor on
+    // for the seed manager and changes the seed sales user's password.
     const manager = await seedUser({ roles: ['ESM_MANAGER'] });
+    const sales = await seedUser({ roles: ['SALES_BD'] });
     const emails = {
       root: 'root@dev.local',
       ops: 'ops@dev.local',
       manager: manager.email,
       finance: 'finance@dev.local',
       reviewer: 'reviewer@dev.local',
-      sales: 'sales@dev.local',
+      sales: sales.email,
       esm: 'esm@dev.local',
       contractor: 'contractor@dev.local',
     };

@@ -7,8 +7,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "echo \"(lint) @ursainyk/worker — no linter configured yet\"",
-    "test": "echo \"(test) @ursainyk/worker — no tests yet\"",
+    "lint": "echo \"(lint) @ursainyk/worker \u2014 no linter configured yet\"",
+    "test": "tsx --test test/*.test.ts",
     "start": "node dist/main.js",
     "start:dev": "tsx watch src/main.ts"
   },
@@ -26,6 +26,7 @@
     "@ursainyk/engine-billing": "workspace:^",
     "@ursainyk/env": "workspace:^",
     "@ursainyk/log": "workspace:^",
+    "@ursainyk/matching": "workspace:^",
     "@ursainyk/parser": "workspace:^",
     "bullmq": "^6.2.0",
     "dotenv": "^17.4.2",

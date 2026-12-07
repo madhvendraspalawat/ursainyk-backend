@@ -3,3 +3,4 @@
 // reads the facts, calls it, and writes the result in one transaction.
 export * from './generate';
 export * from './lifecycle';
+export * from './refresh';

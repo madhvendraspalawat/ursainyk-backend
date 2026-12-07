@@ -195,6 +195,9 @@ importers:
       '@ursainyk/log':
         specifier: workspace:^
         version: link:../../packages/log
+      '@ursainyk/matching':
+        specifier: workspace:^
+        version: link:../../packages/matching
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser
