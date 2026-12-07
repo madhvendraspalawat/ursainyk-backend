@@ -19,3 +19,9 @@ AGENTS.md
 .windsurfrules
 .github/copilot-instructions.md
 .aider*
+
+# investor deck and financial model stay local
+pitch-deck/
+
+# design docs, ADRs and runbooks stay local
+docs/

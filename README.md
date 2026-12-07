@@ -55,7 +55,6 @@ packages/engine-scoring   pure scoring engine (0–900, preset weights)
 packages/engine-billing   pure billing engine (paise, largest-remainder, pinned tests)
 packages/contracts        zod schemas for every API boundary → source of the OpenAPI contract
 openapi/                  the contract consumed by ursainyk-frontend
-docs/                     DELIVERABLES, PLAN, ADRs 0001–0012
 ```
 
 ## Local development
@@ -119,4 +118,4 @@ Any *unknown* phone on `POST /auth/otp/request` self-registers as a new candidat
 
 ## Docs
 
-`CONTRIBUTING.md` — standards (non-negotiable) · `docs/DELIVERABLES.md` — Phase 1 scope · `docs/PLAN.md` — build plan · `docs/adr/` — decisions 0001–0012 (start with 0004 auth, 0005 money, 0006 audit, 0007 scoping, 0012 audit chain + training capture).
+`CONTRIBUTING.md` — standards (non-negotiable). Scope, build plan, runbooks and architecture decision records (the ADR numbers cited in this README and in code comments) are kept outside this repository.
