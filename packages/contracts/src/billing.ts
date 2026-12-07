@@ -77,14 +77,20 @@ export const LedgerQuerySchema = z.object({
 });
 export type LedgerQuery = z.infer<typeof LedgerQuerySchema>;
 
-export const ScoringWeightsSchema = z.object({
-  qualification: z.number().int().min(0).max(100),
-  education: z.number().int().min(0).max(100),
-  totalExp: z.number().int().min(0).max(100),
-  relevantExp: z.number().int().min(0).max(100),
-  language: z.number().int().min(0).max(100),
-  locationFlexibility: z.number().int().min(0).max(100),
-});
+// Weights are relative: the engine normalises them, so they need not sum to
+// 100. They must not all be zero, or no score can be computed.
+export const ScoringWeightsSchema = z
+  .object({
+    qualification: z.number().int().min(0).max(100),
+    education: z.number().int().min(0).max(100),
+    totalExp: z.number().int().min(0).max(100),
+    relevantExp: z.number().int().min(0).max(100),
+    language: z.number().int().min(0).max(100),
+    locationFlexibility: z.number().int().min(0).max(100),
+  })
+  .refine((w) => Object.values(w).some((v) => v > 0), {
+    message: 'at least one weight must be greater than zero',
+  });
 
 export const ScoringPresetPutSchema = z.object({
   name: z.string().min(1).max(60),

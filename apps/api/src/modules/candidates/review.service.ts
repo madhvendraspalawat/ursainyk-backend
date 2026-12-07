@@ -88,10 +88,19 @@ export class ReviewService {
           throw new BadRequestException(
             `cannot decide from status ${current.status}`,
           );
-        const updated = await tx.candidate.update({
+        let updated = await tx.candidate.update({
           where: { id: candidateId },
           data: { ...(corrections ?? {}), status: verdict },
         });
+        if (verdict === 'APPROVED') {
+          // Scored at the gate with the active preset (pure engine), in this
+          // transaction: a candidate is never approved without a score, and
+          // whoever reads candidate.approved finds the score already there.
+          await this.scoring.scoreCandidateInTx(tx, candidateId);
+          updated = await tx.candidate.findUniqueOrThrow({
+            where: { id: candidateId },
+          });
+        }
         await this.outbox.emit(
           verdict === 'APPROVED' ? 'candidate.approved' : 'candidate.rejected',
           { candidateId },
@@ -101,10 +110,6 @@ export class ReviewService {
       },
     );
 
-    if (verdict === 'APPROVED') {
-      // CIBIL-like score computed at the gate with the active preset (pure engine).
-      await this.scoring.scoreCandidate(candidateId);
-    }
     await this.audit.record({
       actorType: 'user',
       actorId: actor.userId,
@@ -130,12 +135,6 @@ export class ReviewService {
       },
       consentBasis: CONSENT_BASIS,
     });
-    if (verdict === 'APPROVED') {
-      // Score was computed after the snapshot — return the fresh row.
-      return withGlobalScope(this.prisma.db, (tx) =>
-        tx.candidate.findUniqueOrThrow({ where: { id: candidateId } }),
-      );
-    }
     return after;
   }
 

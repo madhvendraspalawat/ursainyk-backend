@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { ScoreOverride, ScoringPresetPut } from '@ursainyk/contracts';
-import { withGlobalScope } from '@ursainyk/db';
+import { withGlobalScope, type Prisma } from '@ursainyk/db';
 import { computeScore, type ScoringWeights } from '@ursainyk/engine-scoring';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
@@ -20,8 +20,8 @@ export class ScoringService {
     private readonly decisions: DecisionService,
   ) {}
 
-  async activePreset() {
-    const preset = await this.prisma.db.scoringPreset.findFirst({
+  async activePreset(tx: Prisma.TransactionClient = this.prisma.db) {
+    const preset = await tx.scoringPreset.findFirst({
       where: { active: true },
     });
     if (!preset) throw new NotFoundException('no active scoring preset');
@@ -34,41 +34,63 @@ export class ScoringService {
     });
   }
 
-  /** New active preset; the old one stays for recomputability of old scores. */
+  /**
+   * New active preset; the old one stays for recomputability of old scores.
+   *
+   * Approved candidates with no score are scored with the new preset in the
+   * same transaction. An approval always scores, so such rows can only be
+   * left over from a preset that could not produce one.
+   */
   async putPreset(actor: AuthUser, input: ScoringPresetPut) {
-    const created = await this.prisma.db.$transaction(async (tx) => {
-      await tx.scoringPreset.updateMany({
-        where: { active: true },
-        data: { active: false },
-      });
-      return tx.scoringPreset.create({ data: { ...input, active: true } });
-    });
+    const { created, rescored } = await withGlobalScope(
+      this.prisma.db,
+      async (tx) => {
+        await tx.scoringPreset.updateMany({
+          where: { active: true },
+          data: { active: false },
+        });
+        const preset = await tx.scoringPreset.create({
+          data: { ...input, active: true },
+        });
+        const unscored = await tx.candidate.findMany({
+          where: { status: 'APPROVED', score: null },
+          select: { id: true },
+        });
+        for (const { id } of unscored) await this.scoreCandidateInTx(tx, id);
+        return { created: preset, rescored: unscored.length };
+      },
+    );
     await this.audit.record({
       actorType: 'user',
       actorId: actor.userId,
       action: 'scoring.preset_update',
       entity: 'ScoringPreset',
       entityId: created.id,
-      data: { name: input.name },
+      data: { name: input.name, rescored },
     });
     return created;
   }
 
-  /** Compute + persist the score for a candidate with the active preset. */
-  async scoreCandidate(candidateId: string): Promise<void> {
-    const preset = await this.activePreset();
-    await withGlobalScope(this.prisma.db, async (tx) => {
-      const c = await tx.candidate.findUniqueOrThrow({
-        where: { id: candidateId },
-      });
-      const { score, breakdown } = computeScore(
-        c,
-        preset.weights as unknown as ScoringWeights,
-      );
-      await tx.candidate.update({
-        where: { id: candidateId },
-        data: { score, scoreBreakdown: { presetId: preset.id, ...breakdown } },
-      });
+  /**
+   * Compute and store a candidate's score with the active preset, inside the
+   * caller's transaction: the approval and its score commit together or not
+   * at all. The transaction must carry a scope that can see the candidate.
+   */
+  async scoreCandidateInTx(
+    tx: Prisma.TransactionClient,
+    candidateId: string,
+  ): Promise<void> {
+    const preset = await this.activePreset(tx);
+    const c = await tx.candidate.findUniqueOrThrow({
+      where: { id: candidateId },
+    });
+    const { score, breakdown } = computeScore(
+      c,
+      preset.weights as unknown as ScoringWeights,
+    );
+    await tx.candidate.update({
+      where: { id: candidateId },
+      data: { score, scoreBreakdown: { presetId: preset.id, ...breakdown } },
     });
   }
 
