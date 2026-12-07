@@ -4,7 +4,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { ReviewApprove, ReviewQueueQuery } from '@ursainyk/contracts';
+import {
+  normaliseLanguages,
+  type ReviewApprove,
+  type ReviewQueueQuery,
+} from '@ursainyk/contracts';
 import { withGlobalScope, type Candidate, type Prisma } from '@ursainyk/db';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
@@ -101,6 +105,9 @@ export class ReviewService {
           where: { id: candidateId },
           data: {
             ...(corrections ?? {}),
+            ...(corrections?.languages && {
+              languages: normaliseLanguages(corrections.languages),
+            }),
             status: verdict,
             ...(verdict === 'APPROVED' && { approvedAt: this.clock.now() }),
             ...(assignTerritory && { territoryId: assignTerritory }),

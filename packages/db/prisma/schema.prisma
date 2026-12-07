@@ -417,6 +417,12 @@ model Requirement {
   salaryMinPaise BigInt?
   salaryMaxPaise BigInt?
   terms          String?
+  /// What kind of job (vocabulary in @ursainyk/contracts). Null = not said.
+  roleCategory        String?
+  /// Language codes the person must speak; a candidate must have all of them.
+  requiredLanguages   String[]          @default([])
+  /// Least total experience, in months. Null = none asked.
+  minExperienceMonths Int?
   status         RequirementStatus @default(OPEN)
   createdById    String?
   createdAt      DateTime          @default(now())

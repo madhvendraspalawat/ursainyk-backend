@@ -280,7 +280,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/requirements',
     tag: 'requirements',
-    summary: 'Post requirement (contractor own org; Sales on behalf)',
+    summary:
+      'Post requirement (contractor own org; Sales on behalf). Optional matching fields: roleCategory, requiredLanguages, minExperienceMonths',
     permission: 'requirement:create',
     body: c.RequirementCreateSchema,
   },

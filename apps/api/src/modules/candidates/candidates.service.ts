@@ -5,10 +5,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type {
-  CandidateListQuery,
-  CandidateSelfUpdate,
-  WalkInCandidate,
+import {
+  normaliseLanguages,
+  type CandidateListQuery,
+  type CandidateSelfUpdate,
+  type WalkInCandidate,
 } from '@ursainyk/contracts';
 import {
   lockIntakePhone,
@@ -90,7 +91,15 @@ export class CandidatesService {
         'profile is locked while under review or approved',
       );
     const updated = await withGlobalScope(this.prisma.db, (tx) =>
-      tx.candidate.update({ where: { id: self.id }, data: patch }),
+      tx.candidate.update({
+        where: { id: self.id },
+        data: {
+          ...patch,
+          ...(patch.languages && {
+            languages: normaliseLanguages(patch.languages),
+          }),
+        },
+      }),
     );
     await this.audit.record({
       actorType: 'user',
@@ -178,6 +187,9 @@ export class CandidatesService {
           return tx.candidate.create({
             data: {
               ...fields,
+              ...(fields.languages && {
+                languages: normaliseLanguages(fields.languages),
+              }),
               phone,
               territoryId,
               // Link the phone's app account when it has no profile yet.

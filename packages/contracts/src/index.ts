@@ -1,5 +1,6 @@
 // @ursainyk/contracts — zod schemas shared by api and worker; source of the OpenAPI contract.
 export * from './auth';
+export * from './vocabulary';
 export * from './audit';
 export * from './users';
 export * from './candidates';

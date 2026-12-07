@@ -12,10 +12,12 @@ import type {
 import {
   withGlobalScope,
   withTerritoryScope,
+  type Prisma,
   type Requirement,
 } from '@ursainyk/db';
 import { scopeOf } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
+import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
 
@@ -33,6 +35,9 @@ export interface MaskedRequirementDto {
   salaryMinPaise: string | null;
   salaryMaxPaise: string | null;
   terms: string | null;
+  roleCategory: string | null;
+  requiredLanguages: string[];
+  minExperienceMonths: number | null;
   status: string;
   createdAt: Date;
 }
@@ -51,6 +56,9 @@ function toMasked(r: Requirement): MaskedRequirementDto {
     salaryMinPaise: r.salaryMinPaise?.toString() ?? null,
     salaryMaxPaise: r.salaryMaxPaise?.toString() ?? null,
     terms: r.terms,
+    roleCategory: r.roleCategory,
+    requiredLanguages: r.requiredLanguages,
+    minExperienceMonths: r.minExperienceMonths,
     status: r.status,
     createdAt: r.createdAt,
   };
@@ -60,11 +68,33 @@ function toOwner(r: Requirement): OwnerRequirementDto {
   return { ...toMasked(r), orgId: r.orgId };
 }
 
+/** The fields an edit can change; what an event and its audit row name. */
+const CHANGE_FIELDS = [
+  'roleTitle',
+  'headcount',
+  'city',
+  'territoryId',
+  'salaryMinPaise',
+  'salaryMaxPaise',
+  'terms',
+  'roleCategory',
+  'requiredLanguages',
+  'minExperienceMonths',
+  'status',
+] as const satisfies readonly (keyof Requirement)[];
+
+function same(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  return a === b;
+}
+
 @Injectable()
 export class RequirementsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
   ) {}
 
   async create(
@@ -84,39 +114,100 @@ export class RequirementsService {
       if (input.orgId && input.orgId !== orgId)
         throw new ForbiddenException('cannot post for another org');
     }
-    const { orgId: _ignored, ...fields } = input;
+    const { orgId: _ignored, requiredLanguages, ...fields } = input;
     void _ignored; // payload orgId resolved above, never trusted directly
-    const row = await withGlobalScope(this.prisma.db, (tx) =>
-      tx.requirement.create({
-        data: { ...fields, orgId, createdById: actor.userId },
-      }),
-    );
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action: 'requirement.create',
-      entity: 'Requirement',
-      entityId: row.id,
+    // The row, its event and its audit row commit together (ADR-0010); the
+    // audit row goes last because it holds the chain lock until commit.
+    const row = await withGlobalScope(this.prisma.db, async (tx) => {
+      const created = await tx.requirement.create({
+        data: {
+          ...fields,
+          requiredLanguages: [...new Set(requiredLanguages ?? [])],
+          orgId,
+          createdById: actor.userId,
+        },
+      });
+      await this.outbox.emit(
+        'requirement.created',
+        { requirementId: created.id },
+        tx,
+      );
+      await this.audit.record(
+        {
+          actorType: 'user',
+          actorId: actor.userId,
+          action: 'requirement.create',
+          entity: 'Requirement',
+          entityId: created.id,
+        },
+        tx,
+      );
+      return created;
     });
     return toOwner(row);
   }
 
+  /**
+   * Edit, close or reopen. The row is locked for the whole transaction, so
+   * the change is judged against the state it actually replaces: of two
+   * edits racing, each sees the other's result, and "closed" or "reopened"
+   * is announced once, by the edit that did it.
+   *
+   * One event per change that did something (ADR-0010), carrying the id and
+   * the names of the fields that changed, never the employer:
+   * `requirement.closed`, `requirement.reopened`, or `requirement.updated`.
+   * An edit that changes nothing writes nothing.
+   */
   async update(
     actor: AuthUser,
     id: string,
     patch: RequirementUpdate,
   ): Promise<OwnerRequirementDto> {
-    const row = await this.ownedRequirement(actor, id);
-    const updated = await withGlobalScope(this.prisma.db, (tx) =>
-      tx.requirement.update({ where: { id: row.id }, data: patch }),
-    );
-    await this.audit.record({
-      actorType: 'user',
-      actorId: actor.userId,
-      action:
-        patch.status === 'CLOSED' ? 'requirement.close' : 'requirement.update',
-      entity: 'Requirement',
-      entityId: row.id,
+    const scope = scopeOf(actor.roles, 'requirement', 'update');
+    const updated = await withGlobalScope(this.prisma.db, async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "Requirement" WHERE "id" = ${id} FOR UPDATE`;
+      const before = await tx.requirement.findUnique({ where: { id } });
+      if (!before) throw new NotFoundException('requirement not found');
+      if (scope !== 'all' && !actor.orgIds.includes(before.orgId))
+        throw new NotFoundException('requirement not found'); // no existence oracle
+
+      const data: Prisma.RequirementUncheckedUpdateInput = {
+        ...patch,
+        ...(patch.requiredLanguages && {
+          requiredLanguages: [...new Set(patch.requiredLanguages)],
+        }),
+      };
+      const after = await tx.requirement.update({ where: { id }, data });
+      const changed = CHANGE_FIELDS.filter((f) => !same(before[f], after[f]));
+      if (changed.length === 0) return after;
+
+      const closed = before.status === 'OPEN' && after.status === 'CLOSED';
+      const reopened = before.status === 'CLOSED' && after.status === 'OPEN';
+      await this.outbox.emit(
+        closed
+          ? 'requirement.closed'
+          : reopened
+            ? 'requirement.reopened'
+            : 'requirement.updated',
+        { requirementId: id, changed },
+        tx,
+      );
+      await this.audit.record(
+        {
+          actorType: 'user',
+          actorId: actor.userId,
+          action: closed
+            ? 'requirement.close'
+            : reopened
+              ? 'requirement.reopen'
+              : 'requirement.update',
+          entity: 'Requirement',
+          entityId: id,
+          data: { changed }, // field names only
+        },
+        tx,
+      );
+      return after;
     });
     return toOwner(updated);
   }
@@ -222,20 +313,6 @@ export class RequirementsService {
       contactName: row.org.employer?.contactName ?? null,
       contactPhone: row.org.employer?.contactPhone ?? null,
     };
-  }
-
-  private async ownedRequirement(
-    actor: AuthUser,
-    id: string,
-  ): Promise<Requirement> {
-    const scope = scopeOf(actor.roles, 'requirement', 'update');
-    const row = await withGlobalScope(this.prisma.db, (tx) =>
-      tx.requirement.findUnique({ where: { id } }),
-    );
-    if (!row) throw new NotFoundException('requirement not found');
-    if (scope !== 'all' && !actor.orgIds.includes(row.orgId))
-      throw new NotFoundException('requirement not found');
-    return row;
   }
 
   private page<T>(items: T[], got: number, limit: number) {

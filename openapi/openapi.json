@@ -1830,7 +1830,7 @@
         "tags": [
           "requirements"
         ],
-        "summary": "Post requirement (contractor own org; Sales on behalf)",
+        "summary": "Post requirement (contractor own org; Sales on behalf). Optional matching fields: roleCategory, requiredLanguages, minExperienceMonths",
         "operationId": "post_requirements",
         "security": [
           {
@@ -1885,6 +1885,48 @@
                   "terms": {
                     "type": "string",
                     "maxLength": 2000
+                  },
+                  "roleCategory": {
+                    "type": "string",
+                    "enum": [
+                      "SECURITY_GUARD",
+                      "ARMED_GUARD",
+                      "SECURITY_SUPERVISOR",
+                      "DRIVER",
+                      "FACILITY_SUPERVISOR",
+                      "FIRE_SAFETY",
+                      "TECHNICIAN",
+                      "HOUSEKEEPING",
+                      "OFFICE_ADMIN",
+                      "OTHER"
+                    ]
+                  },
+                  "requiredLanguages": {
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "kn",
+                        "hi",
+                        "en",
+                        "ta",
+                        "te",
+                        "ml",
+                        "mr",
+                        "bn",
+                        "gu",
+                        "pa",
+                        "or",
+                        "ur",
+                        "as"
+                      ]
+                    }
+                  },
+                  "minExperienceMonths": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 600
                   },
                   "orgId": {
                     "type": "string",
@@ -2071,6 +2113,62 @@
                   "terms": {
                     "type": "string",
                     "maxLength": 2000
+                  },
+                  "roleCategory": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "SECURITY_GUARD",
+                          "ARMED_GUARD",
+                          "SECURITY_SUPERVISOR",
+                          "DRIVER",
+                          "FACILITY_SUPERVISOR",
+                          "FIRE_SAFETY",
+                          "TECHNICIAN",
+                          "HOUSEKEEPING",
+                          "OFFICE_ADMIN",
+                          "OTHER"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "requiredLanguages": {
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "kn",
+                        "hi",
+                        "en",
+                        "ta",
+                        "te",
+                        "ml",
+                        "mr",
+                        "bn",
+                        "gu",
+                        "pa",
+                        "or",
+                        "ur",
+                        "as"
+                      ]
+                    }
+                  },
+                  "minExperienceMonths": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 600
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "status": {
                     "type": "string",
