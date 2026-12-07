@@ -4,7 +4,9 @@ import {
   computeRewards,
   noteAllOpenRequirements,
   noteRequirementsForEvent,
+  runLearningCycle,
   runMatchingRound,
+  runMonitor,
 } from '@ursainyk/matching';
 import { log } from './log';
 import { MATCHING_QUEUE } from './outbox-relay';
@@ -26,7 +28,11 @@ interface OutboxJob {
  *  - a round every minute: lapse what is due, look at noted requirements;
  *  - a sweep each night at 02:30 India time, noting every open requirement
  *    where the matcher runs, clear of the 06:00 daily cycles;
- *  - reward labels brought up to date at 02:45.
+ *  - reward labels brought up to date at 02:45;
+ *  - the monitor at 03:10: a territory whose learned ranker has gone wrong
+ *    is taken back to rules;
+ *  - the learning cycle at 03:30 on the 2nd of each month: fit, judge, and
+ *    ask for or make promotions. It runs at most once a month.
  */
 export async function scheduleMatching(connection: ConnectionOptions): Promise<Queue> {
   const queue = new Queue(MATCHING_ROUNDS_QUEUE, { connection });
@@ -44,6 +50,16 @@ export async function scheduleMatching(connection: ConnectionOptions): Promise<Q
     'matching-rewards',
     { pattern: '45 2 * * *', tz: 'Asia/Kolkata' },
     { name: 'rewards', opts: { removeOnComplete: 30 } },
+  );
+  await queue.upsertJobScheduler(
+    'matching-monitor',
+    { pattern: '10 3 * * *', tz: 'Asia/Kolkata' },
+    { name: 'monitor', opts: { removeOnComplete: 30 } },
+  );
+  await queue.upsertJobScheduler(
+    'matching-learning',
+    { pattern: '30 3 2 * *', tz: 'Asia/Kolkata' },
+    { name: 'learning', opts: { removeOnComplete: 24 } },
   );
   return queue;
 }
@@ -78,6 +94,16 @@ export function startMatchingRoundsWorker(connection: ConnectionOptions, db: Db)
       if (job.name === 'sweep') {
         const noted = await noteAllOpenRequirements(db, now);
         log.info('matching: sweep', { noted });
+        return;
+      }
+      if (job.name === 'monitor') {
+        const outcome = await runMonitor(db, now);
+        if (outcome.looked) log.info('matching: monitor', { ...outcome });
+        return;
+      }
+      if (job.name === 'learning') {
+        const outcome = await runLearningCycle(db, { now });
+        log.info('matching: learning cycle', { ...outcome });
         return;
       }
       if (job.name === 'rewards') {

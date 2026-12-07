@@ -17,6 +17,7 @@ import {
   newSlots,
   rank,
   remainingHeadcount,
+  RETRIEVAL_FACTOR,
   rngFromSeed,
   RULES_V1,
   type CandidateView,
@@ -25,7 +26,10 @@ import {
   type RequirementView,
   type Scored,
 } from '@ursainyk/engine-matching';
+import { alphaFor, learnedRanker } from '@ursainyk/engine-learning';
 import { closeOpenAutoSuggestions } from './lifecycle';
+import { loadServingModel, ModelUnusableError } from './models';
+import { MATCHER_ACTOR } from './policy';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A placement at PLACED holds a seat while it moved this recently. */
@@ -59,6 +63,8 @@ export interface GenerateOptions {
 interface Row {
   view: CandidateView;
   features: FeatureVector;
+  /** The rules' score: what the retrieval set is chosen by, always. */
+  ruleScore: number;
   /** For "one profile per phone in a slate" only. Never logged or scored. */
   phone: string;
 }
@@ -291,7 +297,8 @@ export async function generateForRequirement(
           continue;
         }
         const features = extractFeatures(view, requirementView, now);
-        scored.push({ item: { view, features, phone: c.phone }, score: RULES_V1.score(features) });
+        const ruleScore = RULES_V1.score(features);
+        scored.push({ item: { view, features, ruleScore, phone: c.phone }, score: ruleScore });
       }
 
       // Best first; then one profile per phone, the better-ranked one.
@@ -314,13 +321,63 @@ export async function generateForRequirement(
         orderBy: { generatedAt: 'asc' },
         select: { arm: true },
       });
-      // Until a learned ranker exists (Phase B) every arm is ranked by the
-      // rules; the holdout is assigned from the first day so that it has
-      // history when one does.
-      const arm: MatchArm =
-        earlier?.arm ?? (inHoldout(requirementId, policy.holdoutRate) ? 'RULES_HOLDOUT' : 'RULES');
+      // What is kept is whether it is in the holdout. A requirement outside
+      // the holdout follows its territory: rules until a promotion, the
+      // learned ranker after it.
+      const holdout = earlier
+        ? earlier.arm === 'RULES_HOLDOUT'
+        : inHoldout(requirementId, policy.holdoutRate);
 
-      const items = drawSlate(ranked, slots, policy.explorationRate, rngFromSeed(seed));
+      let arm: MatchArm = holdout ? 'RULES_HOLDOUT' : 'RULES';
+      let ranker = RULES_V1;
+      let alpha = 0;
+      let modelId: string | null = null;
+      if (!holdout && policy.mode === 'LEARNED' && policy.activeModelId) {
+        try {
+          const artefact = await loadServingModel(tx, policy.activeModelId);
+          // The territory serves more of the correction as it has more
+          // settled outcomes of its own.
+          const settled = await tx.matchReward.count({
+            where: { territoryId, status: { not: 'OPEN' }, censored: false },
+          });
+          alpha = alphaFor(settled);
+          ranker = learnedRanker(artefact, alpha);
+          modelId = policy.activeModelId;
+          arm = 'LEARNED';
+        } catch (e) {
+          if (!(e instanceof ModelUnusableError)) throw e;
+          // The model cannot be trusted to rank: this slate is drawn by the
+          // rules, and the model is marked so the monitor takes the
+          // territory back to rules. Suggestions do not stop.
+          await tx.matchModel.updateMany({
+            where: { id: policy.activeModelId, status: { not: 'CORRUPT' } },
+            data: { status: 'CORRUPT' },
+          });
+          await tx.matchPolicyEvent.create({
+            data: {
+              territoryId,
+              kind: 'MODEL_LOAD_FAILED',
+              actorType: 'service',
+              actorId: MATCHER_ACTOR,
+              note: e.message.slice(0, 200),
+            },
+          });
+        }
+      }
+
+      // The retrieval set is ALWAYS the rules' top picks; a learned ranker
+      // only reorders inside it (ADR-0021). So it can never show someone
+      // rules would not have considered, and any ranker can later be judged
+      // on these slates.
+      const retrieval = ranked.slice(0, slots * RETRIEVAL_FACTOR);
+      const ordered =
+        arm === 'LEARNED'
+          ? rank(
+              retrieval.map((s) => ({ item: s.item, score: ranker.score(s.item.features) })),
+              (r) => r.view.id,
+            )
+          : retrieval;
+      const items = drawSlate(ordered, slots, policy.explorationRate, rngFromSeed(seed));
 
       // Pseudonyms for everyone in the retrieval set. ON CONFLICT DO
       // NOTHING, so a concurrent first use cannot abort this transaction.
@@ -383,7 +440,9 @@ export async function generateForRequirement(
           generatedAt: now,
           trigger: opts.trigger,
           arm,
-          policyVersion: RULES_V1.version,
+          policyVersion: ranker.version,
+          modelId,
+          alpha,
           featureSchemaVersion: FEATURE_SCHEMA_VERSION,
           explorationRate: policy.explorationRate,
           seed,
@@ -409,7 +468,7 @@ export async function generateForRequirement(
             explored: shown && item.explored,
             position: shown ? item.position : null,
             propensity: item.propensity,
-            ruleScore: item.score,
+            ruleScore: item.item.ruleScore,
             policyScore: item.score,
             features: item.item.features as unknown as Prisma.InputJsonObject,
           },

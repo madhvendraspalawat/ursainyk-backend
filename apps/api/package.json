@@ -62,6 +62,8 @@
     "@types/passport-jwt": "^4.0.1",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.0.0",
+    "@ursainyk/engine-learning": "workspace:^",
+    "@ursainyk/engine-matching": "workspace:^",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.0.1",
     "eslint-plugin-prettier": "^5.2.2",

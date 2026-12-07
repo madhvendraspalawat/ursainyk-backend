@@ -777,7 +777,9 @@ model MatchPolicyState {
   cooldownDays               Int       @default(14)
   firstPromotionApprovedAt   DateTime?
   firstPromotionApprovedById String?
+  /// Automatic rollbacks since a person last approved a promotion here.
   rollbackCount              Int       @default(0)
+  lastRollbackAt             DateTime?
   version                    Int       @default(1)
   createdAt                  DateTime  @default(now())
   updatedAt                  DateTime  @updatedAt
@@ -917,6 +919,104 @@ model MatchReward {
   computedAt   DateTime
 
   @@index([territoryId, status])
+}
+
+enum MatchModelStatus {
+  /// Trained and evaluated; serves nobody.
+  CANDIDATE
+  /// Serves at least one territory.
+  ACTIVE
+  /// Its stored artefact failed its check. Serves nobody, ever again.
+  CORRUPT
+}
+
+/// A trained ranker (ADR-0021). The artefact is a few weights as JSON, held
+/// here so that a model and the policy that points at it change in one
+/// transaction. Nothing about a model changes after it is written except
+/// its status.
+model MatchModel {
+  id                   String            @id @default(uuid(7))
+  createdAt            DateTime
+  kind                 String
+  trainerVersion       String
+  featureSchemaVersion Int
+  /// Slates generated before this were fitted on; nothing after.
+  dataCutoff           DateTime
+  trainRows            Int
+  /// Hash of the rows it was fitted on: what it saw, exactly.
+  datasetHash          String
+  artefact             Json
+  /// SHA-256 of the artefact, checked every time it is loaded.
+  artefactSha256       String
+  status               MatchModelStatus  @default(CANDIDATE)
+  evaluations          MatchEvaluation[]
+  promotions           MatchPromotion[]
+}
+
+/// One look at a model: judged against rules on a window it was not fitted
+/// on, and put to the gate. Append-only.
+model MatchEvaluation {
+  id          String           @id @default(uuid(7))
+  at          DateTime
+  modelId     String
+  model       MatchModel       @relation(fields: [modelId], references: [id])
+  /// 1 for the first look ever, 2 for the next: the level tested at falls.
+  look        Int
+  windowFrom  DateTime
+  windowTo    DateTime
+  alpha       Float
+  gateVersion String
+  passed      Boolean
+  /// Why not, as codes. Empty when passed.
+  reasons     Json
+  /// The figures the verdict rests on. Aggregates only.
+  result      Json
+  promotions  MatchPromotion[]
+
+  @@index([at])
+}
+
+enum PromotionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  /// A newer request for the territory replaced it before anyone decided.
+  SUPERSEDED
+}
+
+/// A request to move a territory from rules to a learned ranker, waiting for
+/// a person (ADR-0021). One open request per territory.
+model MatchPromotion {
+  id           String          @id @default(uuid(7))
+  territoryId  String
+  modelId      String
+  model        MatchModel      @relation(fields: [modelId], references: [id])
+  evaluationId String
+  evaluation   MatchEvaluation @relation(fields: [evaluationId], references: [id])
+  status       PromotionStatus @default(PENDING)
+  /// 'promo:{territoryId}' while PENDING, null after: one open per territory.
+  openKey      String?         @unique
+  requestedAt  DateTime
+  decidedById  String?
+  decidedAt    DateTime?
+  decisionNote String?
+
+  @@index([status, requestedAt])
+  @@index([territoryId])
+}
+
+/// A scheduled job that must run at most once per period (the monthly
+/// learning cycle; a territory's monthly comparison).
+model MatchRun {
+  id         String    @id @default(uuid(7))
+  kind       String
+  /// 'YYYY-MM'.
+  period     String
+  startedAt  DateTime
+  finishedAt DateTime?
+  result     Json?
+
+  @@unique([kind, period])
 }
 
 /// A requirement whose suggestions should be looked at again. One row per

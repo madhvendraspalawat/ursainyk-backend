@@ -1,0 +1,159 @@
+import { withGlobalScope, type Db, type MatchArm, type Prisma } from '@ursainyk/db';
+import { periodOf, previousPeriod, nextPeriodStart } from '@ursainyk/engine-billing';
+import { rollbackDecision, ROLLBACK_V1, type ArmStats } from '@ursainyk/engine-learning';
+import { MATURITY_DAYS } from './learning';
+import { loadServingModel, ModelUnusableError } from './models';
+import { changePolicyAsMatcher, lockTerritoryRow } from './policy';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface MonitorOutcome {
+  /** Territories on a learned ranker that were looked at. */
+  looked: number;
+  rolledBack: { territoryId: string; reasons: string[] }[];
+}
+
+const emptyArm = (): ArmStats => ({
+  decided: 0,
+  accepted: 0,
+  lapsed: 0,
+  matured: 0,
+  rewardSum: 0,
+  rewardSumSq: 0,
+});
+
+/**
+ * A territory's learned arm against its own rules holdout: decisions on
+ * showings made in [from, to), and settled rewards on showings made the
+ * same length of time ago, once they have matured.
+ */
+async function armStats(db: Db, territoryId: string, from: Date, to: Date) {
+  const stats: Record<'LEARNED' | 'RULES_HOLDOUT', ArmStats> = {
+    LEARNED: emptyArm(),
+    RULES_HOLDOUT: emptyArm(),
+  };
+  const arms: MatchArm[] = ['LEARNED', 'RULES_HOLDOUT'];
+  const select = {
+    outcome: true,
+    slateItem: { select: { slate: { select: { arm: true } } } },
+    reward: { select: { reward: true, status: true, censored: true } },
+  } as const;
+  const lag = MATURITY_DAYS * DAY_MS;
+  const { recent, matured } = await withGlobalScope(db, async (tx) => ({
+    recent: await tx.matchExposure.findMany({
+      where: { territoryId, shownAt: { gte: from, lt: to }, slateItem: { slate: { arm: { in: arms } } } },
+      select,
+    }),
+    matured: await tx.matchExposure.findMany({
+      where: {
+        territoryId,
+        shownAt: { gte: new Date(from.getTime() - lag), lt: new Date(to.getTime() - lag) },
+        slateItem: { slate: { arm: { in: arms } } },
+      },
+      select,
+    }),
+  }));
+  for (const e of recent) {
+    const s = stats[e.slateItem.slate.arm as 'LEARNED' | 'RULES_HOLDOUT'];
+    if (e.outcome === 'ACCEPTED' || e.outcome === 'DISMISSED') s.decided++;
+    if (e.outcome === 'ACCEPTED') s.accepted++;
+    if (e.outcome === 'EXPIRED') s.lapsed++;
+  }
+  for (const e of matured) {
+    const r = e.reward;
+    if (!r || r.status === 'OPEN' || r.censored || r.reward === null) continue;
+    const s = stats[e.slateItem.slate.arm as 'LEARNED' | 'RULES_HOLDOUT'];
+    s.matured++;
+    s.rewardSum += r.reward;
+    s.rewardSumSq += r.reward * r.reward;
+  }
+  return stats;
+}
+
+/**
+ * Watch the territories that serve a learned ranker (ADR-0021).
+ *
+ * Every run: a territory whose model can no longer be trusted (missing,
+ * marked corrupt, failing its checksum) goes back to rules at once.
+ *
+ * Once per calendar month per territory: the learned arm is compared with
+ * the territory's own holdout over the month just ended. One comparison per
+ * month, on months that do not overlap, so that checking often cannot roll
+ * a good ranker back by chance. At a territory's volumes this catches a
+ * ranker that is clearly worse, not one that is a little worse; the kill
+ * switch is the control to rely on.
+ *
+ * A rollback puts the territory on rules, counts it, and starts a
+ * fortnight in which it is not promoted again.
+ */
+export async function runMonitor(db: Db, now: Date): Promise<MonitorOutcome> {
+  const out: MonitorOutcome = { looked: 0, rolledBack: [] };
+  const learned = await db.matchPolicyState.findMany({
+    where: { mode: 'LEARNED' },
+    select: { territoryId: true },
+  });
+  const month = previousPeriod(periodOf(now));
+  const to = nextPeriodStart(month);
+  const from = nextPeriodStart(previousPeriod(month));
+
+  for (const { territoryId } of learned) {
+    out.looked++;
+    let reasons: string[] = [];
+
+    const state = await db.matchPolicyState.findUnique({ where: { territoryId } });
+    if (!state || state.mode !== 'LEARNED') continue;
+    try {
+      if (!state.activeModelId) throw new ModelUnusableError('no model');
+      await loadServingModel(db, state.activeModelId);
+    } catch (e) {
+      if (!(e instanceof ModelUnusableError)) throw e;
+      reasons = ['MODEL_UNUSABLE'];
+    }
+
+    if (reasons.length === 0) {
+      const { count: firstThisMonth } = await db.matchRun.createMany({
+        data: [{ kind: `monitor:${territoryId}`, period: month, startedAt: now }],
+        skipDuplicates: true,
+      });
+      if (firstThisMonth === 1) {
+        const stats = await armStats(db, territoryId, from, to);
+        const verdict = rollbackDecision(stats.LEARNED, stats.RULES_HOLDOUT, ROLLBACK_V1);
+        await db.matchRun.update({
+          where: { kind_period: { kind: `monitor:${territoryId}`, period: month } },
+          data: {
+            finishedAt: now,
+            result: { ...stats, ...verdict } as unknown as Prisma.InputJsonObject,
+          },
+        });
+        reasons = verdict.reasons;
+      }
+    }
+    if (reasons.length === 0) continue;
+
+    const rolledBack = await db.$transaction(async (tx) => {
+      await lockTerritoryRow(tx, territoryId);
+      const current = await tx.matchPolicyState.findUnique({ where: { territoryId } });
+      // Someone took it back by hand in the meantime.
+      if (!current || current.mode !== 'LEARNED') return false;
+      // A model that failed its check is marked, so that nothing serves it
+      // again and a request to promote it is refused.
+      if (reasons.includes('MODEL_UNUSABLE') && current.activeModelId)
+        await tx.matchModel.updateMany({
+          where: { id: current.activeModelId, status: { not: 'CORRUPT' } },
+          data: { status: 'CORRUPT' },
+        });
+      await changePolicyAsMatcher(tx, current, {
+        data: {
+          mode: 'RULES',
+          rollbackCount: current.rollbackCount + 1,
+          lastRollbackAt: now,
+        },
+        kind: 'ROLLED_BACK',
+        detail: { reasons, modelId: current.activeModelId },
+      });
+      return true;
+    });
+    if (rolledBack) out.rolledBack.push({ territoryId, reasons });
+  }
+  return out;
+}

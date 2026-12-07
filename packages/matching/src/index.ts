@@ -5,3 +5,7 @@ export * from './generate';
 export * from './lifecycle';
 export * from './refresh';
 export * from './rewards';
+export * from './models';
+export * from './policy';
+export * from './learning';
+export * from './monitor';

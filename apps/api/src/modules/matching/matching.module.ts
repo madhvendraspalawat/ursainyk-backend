@@ -6,7 +6,9 @@ import { MatchMetricsService } from './metrics.service';
 import {
   MatchMetricsController,
   MatchPolicyController,
+  MatchPromotionsController,
 } from './policy.controller';
+import { MatchPromotionsService } from './promotions.service';
 import { MatchPolicyService } from './policy.service';
 
 /** MatchingModule — Phase-1 manual-assisted matching with MATCHING training capture. */
@@ -16,8 +18,14 @@ import { MatchPolicyService } from './policy.service';
   controllers: [
     MatchPolicyController,
     MatchMetricsController,
+    MatchPromotionsController,
     MatchingController,
   ],
-  providers: [MatchingService, MatchPolicyService, MatchMetricsService],
+  providers: [
+    MatchingService,
+    MatchPolicyService,
+    MatchMetricsService,
+    MatchPromotionsService,
+  ],
 })
 export class MatchingModule {}

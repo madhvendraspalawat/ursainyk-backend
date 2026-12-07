@@ -409,6 +409,43 @@ export const ENDPOINTS: EndpointSpec[] = [
   },
   {
     method: 'get',
+    path: '/matching/promotions',
+    tag: 'matching',
+    summary:
+      'Requests to move a territory from rules to a learned ranker, newest first, each with the evaluation it rests on',
+    permission: 'matching_policy:read',
+    query: c.MatchPromotionListQuerySchema,
+    response: c.MatchPromotionListSchema,
+  },
+  {
+    method: 'post',
+    path: '/matching/promotions/{id}/approve',
+    tag: 'matching',
+    summary:
+      'Approve: the territory switches to the learned ranker. 409 PROMOTION_ALREADY_DECIDED, TERRITORY_NOT_ON_RULES, MODEL_UNUSABLE. The same person approving again gets the same result',
+    permission: 'matching_policy:approve',
+    body: c.MatchPromotionApproveSchema,
+  },
+  {
+    method: 'post',
+    path: '/matching/promotions/{id}/reject',
+    tag: 'matching',
+    summary: 'Reject, with a reason: the territory stays on rules',
+    permission: 'matching_policy:approve',
+    body: c.MatchPromotionRejectSchema,
+  },
+  {
+    method: 'get',
+    path: '/matching/evaluations',
+    tag: 'matching',
+    summary:
+      'Every look at a learned ranker: the figures, the verdict, and why not when it failed. Newest first',
+    permission: 'matching_policy:read',
+    query: c.MatchEvaluationListQuerySchema,
+    response: c.MatchEvaluationListSchema,
+  },
+  {
+    method: 'get',
     path: '/matching/metrics',
     tag: 'matching',
     summary:

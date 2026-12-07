@@ -25,6 +25,21 @@ export interface LinearArtefact {
 
 export class ArtefactError extends Error {}
 
+/**
+ * JSON with object keys in sorted order. A stored artefact comes back from
+ * the database with its keys reordered; its checksum is taken over this
+ * form so that it is the same before and after.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+}
+
 export function buildArtefact(fit: FitResult, l2: number, trainedRows: number): LinearArtefact {
   return {
     kind: 'linear-residual',

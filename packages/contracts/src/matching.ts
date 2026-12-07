@@ -102,3 +102,64 @@ export const MatchMetricsSchema = z.object({
   to: z.string(),
   items: z.array(MatchMetricsRowSchema),
 });
+
+export const PROMOTION_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED'] as const;
+
+export const MatchPromotionListQuerySchema = z.object({
+  status: z.enum(PROMOTION_STATUSES).optional(),
+  territoryId: z.string().uuid().optional(),
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type MatchPromotionListQuery = z.infer<typeof MatchPromotionListQuerySchema>;
+
+export const MatchPromotionApproveSchema = z
+  .object({ note: z.string().min(1).max(500).optional() })
+  .strict();
+export const MatchPromotionRejectSchema = z
+  .object({ note: z.string().min(3).max(500) })
+  .strict();
+
+/** The figures a verdict rests on. Aggregates only. */
+export const MatchEvaluationSchema = z.object({
+  id: z.string().uuid(),
+  at: z.string(),
+  modelId: z.string().uuid(),
+  /** 1 for the first look ever; the level tested at falls with each. */
+  look: z.number().int(),
+  windowFrom: z.string(),
+  windowTo: z.string(),
+  alpha: z.number(),
+  gateVersion: z.string(),
+  passed: z.boolean(),
+  /** Why not, as codes. Empty when passed. */
+  reasons: z.array(z.string()),
+  result: z.unknown(),
+});
+
+/** A request to move a territory to a learned ranker, with its evidence. */
+export const MatchPromotionSchema = z.object({
+  id: z.string().uuid(),
+  territoryId: z.string().uuid(),
+  modelId: z.string().uuid(),
+  status: z.enum(PROMOTION_STATUSES),
+  requestedAt: z.string(),
+  decidedById: z.string().uuid().nullable(),
+  decidedAt: z.string().nullable(),
+  decisionNote: z.string().nullable(),
+  evaluation: MatchEvaluationSchema,
+});
+export const MatchPromotionListSchema = z.object({
+  items: z.array(MatchPromotionSchema),
+  nextCursor: z.string().uuid().nullable(),
+});
+
+export const MatchEvaluationListQuerySchema = z.object({
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type MatchEvaluationListQuery = z.infer<typeof MatchEvaluationListQuerySchema>;
+export const MatchEvaluationListSchema = z.object({
+  items: z.array(MatchEvaluationSchema),
+  nextCursor: z.string().uuid().nullable(),
+});

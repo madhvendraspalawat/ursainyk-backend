@@ -17,6 +17,7 @@
   "dependencies": {
     "@ursainyk/db": "workspace:^",
     "@ursainyk/engine-billing": "workspace:^",
+    "@ursainyk/engine-learning": "workspace:^",
     "@ursainyk/engine-matching": "workspace:^"
   },
   "devDependencies": {

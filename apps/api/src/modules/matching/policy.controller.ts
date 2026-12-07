@@ -9,15 +9,20 @@ import {
   Query,
 } from '@nestjs/common';
 import {
+  MatchEvaluationListQuerySchema,
   MatchMetricsQuerySchema,
   MatchPolicyKillSchema,
   MatchPolicyPatchSchema,
+  MatchPromotionApproveSchema,
+  MatchPromotionListQuerySchema,
+  MatchPromotionRejectSchema,
 } from '@ursainyk/contracts';
 import { z } from 'zod';
 import { CurrentUser, type AuthUser } from '../identity/auth-user';
 import { Require } from '../identity/require.decorator';
 import { MatchMetricsService } from './metrics.service';
 import { MatchPolicyService } from './policy.service';
+import { MatchPromotionsService } from './promotions.service';
 
 const IdSchema = z.string().uuid();
 
@@ -26,6 +31,54 @@ const IdSchema = z.string().uuid();
  * switches a territory on and tunes it (configure); Ops and the Super Admin
  * can stop it at once (update); the ESM Manager can look.
  */
+/**
+ * Promotion requests (ADR-0021): the matcher asks, with its evidence, to
+ * move a territory from rules to a learned ranker; Ops decides. The Super
+ * Admin switches matching on and so does not also approve its promotion.
+ */
+@Controller('matching')
+export class MatchPromotionsController {
+  constructor(private readonly promotions: MatchPromotionsService) {}
+
+  @Get('promotions')
+  @Require('matching_policy:read')
+  list(@Query() query: unknown) {
+    return this.promotions.list(MatchPromotionListQuerySchema.parse(query));
+  }
+
+  @Get('evaluations')
+  @Require('matching_policy:read')
+  evaluations(@Query() query: unknown) {
+    return this.promotions.evaluations(
+      MatchEvaluationListQuerySchema.parse(query),
+    );
+  }
+
+  @Post('promotions/:id/approve')
+  @HttpCode(200)
+  @Require('matching_policy:approve')
+  approve(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const { note } = MatchPromotionApproveSchema.parse(body ?? {});
+    return this.promotions.approve(actor, IdSchema.parse(id), note);
+  }
+
+  @Post('promotions/:id/reject')
+  @HttpCode(200)
+  @Require('matching_policy:approve')
+  reject(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    const { note } = MatchPromotionRejectSchema.parse(body);
+    return this.promotions.reject(actor, IdSchema.parse(id), note);
+  }
+}
+
 @Controller('matching/metrics')
 export class MatchMetricsController {
   constructor(private readonly metrics: MatchMetricsService) {}
