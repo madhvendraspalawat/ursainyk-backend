@@ -206,7 +206,8 @@ export const ENDPOINTS: EndpointSpec[] = [
     method: 'post',
     path: '/candidates',
     tag: 'candidates',
-    summary: 'ESM walk-in intake (territory-fenced)',
+    summary:
+      'ESM walk-in intake (territory-fenced). A phone that already has a profile is refused (409 CANDIDATE_PHONE_IN_USE, listing the profiles) unless confirmDifferentPerson is true',
     permission: 'candidate_profile:create',
     body: c.WalkInCandidateSchema,
   },

@@ -95,6 +95,8 @@ export const ORIGINAL_FACT = {
 
 const LOCK_NS_PERIOD = 4101;
 const LOCK_NS_PERSON_MONTH = 4102;
+// 4103 is reserved for matching (ADR-0021).
+const LOCK_NS_INTAKE_PHONE = 4104;
 
 function periodKey(period: string): number {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error(`invalid period: ${period}`);
@@ -152,6 +154,18 @@ export async function lockPersonMonth(
 ): Promise<void> {
   const key = `${placementId}:${period}`;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_PERSON_MONTH}::int, hashtext(${key}))`;
+}
+
+/**
+ * Exclusive lock on one phone number for walk-in intake. Two intakes for the
+ * same phone run one after the other, so the second sees the first's row
+ * when it checks whether the phone is already in use.
+ */
+export async function lockIntakePhone(
+  tx: Prisma.TransactionClient,
+  phone: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_INTAKE_PHONE}::int, hashtext(${phone}))`;
 }
 
 // ── Readiness probe ─────────────────────────────────────────────────────────

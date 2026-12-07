@@ -1247,7 +1247,7 @@
         "tags": [
           "candidates"
         ],
-        "summary": "ESM walk-in intake (territory-fenced)",
+        "summary": "ESM walk-in intake (territory-fenced). A phone that already has a profile is refused (409 CANDIDATE_PHONE_IN_USE, listing the profiles) unless confirmDifferentPerson is true",
         "operationId": "post_candidates",
         "security": [
           {
@@ -1329,6 +1329,9 @@
                     "type": "string",
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "confirmDifferentPerson": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
