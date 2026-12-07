@@ -346,6 +346,8 @@ model Candidate {
   profile           Json?
   score             Int?
   scoreBreakdown    Json?
+  /// When the Reviewer approved the profile. Null until then.
+  approvedAt        DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

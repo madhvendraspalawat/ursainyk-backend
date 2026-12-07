@@ -6,6 +6,12 @@ export const ReviewApproveSchema = z.object({
   /** Field corrections applied at approval — the parser-vs-human training diff (ADR-0012). */
   corrections: CandidateSelfUpdateSchema.optional(),
   rationale: z.string().max(2000).optional(),
+  /**
+   * The territory the candidate belongs to. Required when the candidate has
+   * none (registered in the app, not at a centre): matching is by territory,
+   * so an approved candidate without one would never be suggested.
+   */
+  territoryId: z.string().uuid().optional(),
 });
 export type ReviewApprove = z.infer<typeof ReviewApproveSchema>;
 

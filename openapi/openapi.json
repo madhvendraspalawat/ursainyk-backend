@@ -1513,7 +1513,7 @@
         "tags": [
           "review"
         ],
-        "summary": "Approve with optional corrections (auto-scores; training capture)",
+        "summary": "Approve with optional corrections (auto-scores; training capture). territoryId is required when the candidate has none (400 TERRITORY_REQUIRED, TERRITORY_UNKNOWN) and may not change an existing one (409 TERRITORY_ALREADY_SET)",
         "operationId": "post_review_id_approve",
         "security": [
           {
@@ -1605,6 +1605,11 @@
                   "rationale": {
                     "type": "string",
                     "maxLength": 2000
+                  },
+                  "territoryId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   }
                 },
                 "additionalProperties": false

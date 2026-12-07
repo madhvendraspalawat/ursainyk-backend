@@ -1,14 +1,16 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import type { ReviewApprove, ReviewQueueQuery } from '@ursainyk/contracts';
-import { withGlobalScope, type Candidate } from '@ursainyk/db';
+import { withGlobalScope, type Candidate, type Prisma } from '@ursainyk/db';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { ScoringService } from '../scoring/scoring.service';
+import { Clock } from '../../common/clock';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
 
@@ -28,6 +30,7 @@ export class ReviewService {
     private readonly decisions: DecisionService,
     private readonly outbox: OutboxService,
     private readonly scoring: ScoringService,
+    private readonly clock: Clock,
   ) {}
 
   /** Oldest-first queue of PENDING_REVIEW candidates, platform-wide. */
@@ -59,6 +62,7 @@ export class ReviewService {
       'APPROVED',
       input.corrections,
       input.rationale,
+      input.territoryId,
     );
   }
 
@@ -76,6 +80,7 @@ export class ReviewService {
     verdict: 'APPROVED' | 'REJECTED',
     corrections?: ReviewApprove['corrections'],
     rationale?: string,
+    territoryId?: string,
   ): Promise<Candidate> {
     const { before, after } = await withGlobalScope(
       this.prisma.db,
@@ -88,9 +93,18 @@ export class ReviewService {
           throw new BadRequestException(
             `cannot decide from status ${current.status}`,
           );
+        const assignTerritory =
+          verdict === 'APPROVED'
+            ? await this.territoryToAssign(tx, current, territoryId)
+            : null;
         let updated = await tx.candidate.update({
           where: { id: candidateId },
-          data: { ...(corrections ?? {}), status: verdict },
+          data: {
+            ...(corrections ?? {}),
+            status: verdict,
+            ...(verdict === 'APPROVED' && { approvedAt: this.clock.now() }),
+            ...(assignTerritory && { territoryId: assignTerritory }),
+          },
         });
         if (verdict === 'APPROVED') {
           // Scored at the gate with the active preset (pure engine), in this
@@ -116,6 +130,9 @@ export class ReviewService {
       action: verdict === 'APPROVED' ? 'candidate.approve' : 'candidate.reject',
       entity: 'Candidate',
       entityId: candidateId,
+      ...(before.territoryId !== after.territoryId && {
+        data: { territoryAssigned: after.territoryId },
+      }),
     });
     // Training capture (ADR-0012): pseudonymized, PII-light snapshots.
     await this.decisions.recordDecision({
@@ -129,7 +146,7 @@ export class ReviewService {
       label: verdict.toLowerCase(),
       rationale,
       context: {
-        territoryId: before.territoryId,
+        territoryId: after.territoryId,
         source: before.createdById ? 'walk_in' : 'self',
         city: before.city,
       },
@@ -139,6 +156,49 @@ export class ReviewService {
   }
 
   /** Profile fields only — never name/phone (direct identifiers stay out of training rows). */
+  /**
+   * The territory to set at approval, or null to leave it alone.
+   *
+   * A candidate who came through a centre already has one, and approval does
+   * not move them. A candidate who registered in the app has none: the
+   * Reviewer must name an active territory, or the approval is refused.
+   */
+  private async territoryToAssign(
+    tx: Prisma.TransactionClient,
+    current: Candidate,
+    requested: string | undefined,
+  ): Promise<string | null> {
+    if (current.territoryId) {
+      if (requested && requested !== current.territoryId)
+        throw new ConflictException({
+          statusCode: 409,
+          error: 'Conflict',
+          code: 'TERRITORY_ALREADY_SET',
+          message: 'the candidate already belongs to a territory',
+        });
+      return null;
+    }
+    if (!requested)
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'TERRITORY_REQUIRED',
+        message:
+          'the candidate has no territory: choose one to approve the profile',
+      });
+    const territory = await tx.territory.findUnique({
+      where: { id: requested },
+    });
+    if (!territory || !territory.active)
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'TERRITORY_UNKNOWN',
+        message: 'no active territory with that id',
+      });
+    return territory.id;
+  }
+
   private snapshot(c: Candidate) {
     return {
       languages: c.languages,

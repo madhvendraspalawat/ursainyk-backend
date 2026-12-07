@@ -239,7 +239,7 @@ export const ENDPOINTS: EndpointSpec[] = [
     path: '/review/{id}/approve',
     tag: 'review',
     summary:
-      'Approve with optional corrections (auto-scores; training capture)',
+      'Approve with optional corrections (auto-scores; training capture). territoryId is required when the candidate has none (400 TERRITORY_REQUIRED, TERRITORY_UNKNOWN) and may not change an existing one (409 TERRITORY_ALREADY_SET)',
     permission: 'candidate_profile:approve',
     body: c.ReviewApproveSchema,
   },
