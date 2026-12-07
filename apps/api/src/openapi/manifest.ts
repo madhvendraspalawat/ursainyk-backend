@@ -398,6 +398,52 @@ export const ENDPOINTS: EndpointSpec[] = [
     summary: 'Demand vs supply by territory',
     permission: 'match_suggestion:create',
   },
+  {
+    method: 'get',
+    path: '/matching/policy',
+    tag: 'matching',
+    summary:
+      'Matcher state per territory: mode, kill switch, settings. A territory never changed is OFF at version 0',
+    permission: 'matching_policy:read',
+    response: c.MatchPolicyListSchema,
+  },
+  {
+    method: 'get',
+    path: '/matching/policy/{territoryId}',
+    tag: 'matching',
+    summary: 'Matcher state of one territory',
+    permission: 'matching_policy:read',
+    response: c.MatchPolicySchema,
+  },
+  {
+    method: 'patch',
+    path: '/matching/policy/{territoryId}',
+    tag: 'matching',
+    summary:
+      'Switch the matcher on (RULES) or off, or change its settings. Needs the version last read (409 POLICY_VERSION_CONFLICT). LEARNED is set only by an approved promotion',
+    permission: 'matching_policy:configure',
+    body: c.MatchPolicyPatchSchema,
+    response: c.MatchPolicySchema,
+  },
+  {
+    method: 'post',
+    path: '/matching/policy/{territoryId}/kill',
+    tag: 'matching',
+    summary:
+      'Stop the matcher in a territory at once, whatever its mode. Repeating it changes nothing',
+    permission: 'matching_policy:update',
+    body: c.MatchPolicyKillSchema,
+    response: c.MatchPolicySchema,
+  },
+  {
+    method: 'post',
+    path: '/matching/policy/{territoryId}/unkill',
+    tag: 'matching',
+    summary: 'Let the matcher run again. Repeating it changes nothing',
+    permission: 'matching_policy:update',
+    body: c.MatchPolicyKillSchema,
+    response: c.MatchPolicySchema,
+  },
   // ── Verification ──────────────────────────────────────────────────────────
   {
     method: 'post',

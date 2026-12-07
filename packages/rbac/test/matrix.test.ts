@@ -208,3 +208,22 @@ test('credit notes: Finance issues, Finance or Ops approves, nobody outside head
       assert.equal(can([r], 'credit_note', a), false, `${r} ${a}`);
 });
 
+
+test('matching policy: Super Admin switches on and tunes, Ops approves, both can stop it (ADR-0021)', () => {
+  const who = (action: 'read' | 'update' | 'approve' | 'configure' | 'create') =>
+    [...ROLES.filter((r) => can([r], 'matching_policy', action))].sort();
+  assert.deepEqual(who('configure'), ['SUPER_ADMIN']); // switch a territory on, change its settings
+  assert.deepEqual(who('approve'), ['OPS']); // first promotion to a learned ranker
+  assert.deepEqual(who('update'), ['OPS', 'SUPER_ADMIN']); // the kill switch
+  assert.deepEqual(who('read'), ['ESM_MANAGER', 'OPS', 'SUPER_ADMIN']);
+  assert.deepEqual(who('create'), []);
+  // The powers are split on purpose. Ops sets the scoring presets the rules
+  // rank by, so it does not also switch matching on or tune it; whoever
+  // switches it on does not approve its promotion.
+  assert.equal(can(['OPS'], 'matching_policy', 'configure'), false);
+  assert.equal(can(['SUPER_ADMIN'], 'matching_policy', 'approve'), false);
+  // Centres, contractors and candidates see the suggestions, never the policy.
+  for (const r of ['CANDIDATE', 'ESM_CENTRE', 'CONTRACTOR', 'REVIEWER', 'FINANCE', 'SALES_BD'] as const)
+    for (const a of ['read', 'update', 'approve', 'configure'] as const)
+      assert.equal(can([r], 'matching_policy', a), false, `${r} ${a}`);
+});

@@ -177,6 +177,7 @@ model Territory {
   candidates   Candidate[]
   requirements Requirement[]
   placements   Placement[]
+  matchPolicy  MatchPolicyState?
 }
 
 model EsmCentre {
@@ -742,6 +743,59 @@ model CreditNote {
 }
 
 // ── Ops / Super Admin configuration ─────────────────────────────────────────
+
+/// How suggestions are ranked in a territory (ADR-0021).
+enum MatchMode {
+  /// The matcher makes no suggestions here. Ops may still propose pairs.
+  OFF
+  /// The rules ranker, with exploration.
+  RULES
+  /// Rules plus a learned re-ranking, after a promotion.
+  LEARNED
+}
+
+/// The matcher's state in one territory. A territory with no row is OFF with
+/// the defaults below. `version` guards concurrent edits.
+model MatchPolicyState {
+  territoryId          String    @id
+  territory            Territory @relation(fields: [territoryId], references: [id])
+  mode                 MatchMode @default(OFF)
+  /// Stops generation at once, whatever the mode. Ops and Super Admin.
+  killSwitch           Boolean   @default(false)
+  /// The model a LEARNED territory serves.
+  activeModelId        String?
+  /// Share of slots given to a candidate rules would not have shown.
+  explorationRate      Float     @default(0.1)
+  /// Share of requirements always ranked by rules, for comparison.
+  holdoutRate          Float     @default(0.2)
+  maxOpenPerCandidate  Int       @default(3)
+  suggestionTtlDays    Int       @default(7)
+  cooldownDays         Int       @default(14)
+  firstPromotionApprovedAt   DateTime?
+  firstPromotionApprovedById String?
+  rollbackCount        Int       @default(0)
+  version              Int       @default(1)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+}
+
+/// Every change to a territory's matcher state. Append-only.
+model MatchPolicyEvent {
+  id          String   @id @default(uuid(7))
+  at          DateTime @default(now())
+  territoryId String
+  /// ENABLED, DISABLED, CONFIG_CHANGED, KILLED, UNKILLED, and later the
+  /// promotion and rollback kinds.
+  kind        String
+  actorType   String
+  actorId     String?
+  /// The settings before and after. No personal data.
+  before      Json?
+  after       Json?
+  note        String?
+
+  @@index([territoryId, at])
+}
 
 model ScoringPreset {
   id        String   @id @default(uuid(7))

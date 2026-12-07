@@ -7,6 +7,7 @@ export * from './candidates';
 export * from './review';
 export * from './requirements';
 export * from './placements';
+export * from './matching';
 export * from './billing';
 export * from './documents';
 export * from './period';

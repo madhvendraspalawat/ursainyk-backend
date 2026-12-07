@@ -33,6 +33,7 @@ export const RESOURCES = [
   'esm_centre',
   'contractor_org',
   'match_suggestion', // Ops proposes; ESM accepts/dismisses (Phase 1 manual-assisted matching)
+  'matching_policy', // ADR-0021: per-territory matcher state. configure = switch on and tune; update = kill switch; approve = first promotion to a learned ranker
   'user_account', // portal/candidate account lifecycle; 'configure' = role grant/revoke
   'system_config', // RBAC grants, feature flags, languages, pricing/billing rules
   'analytics', // admin console dashboards (read-only rollups)
@@ -102,6 +103,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     credit_note: { actions: ['read', 'approve'], scope: 'all' }, // the second person; cannot issue
     esm_centre: { actions: ['read'], scope: 'all' }, // entity management (task 34)
     match_suggestion: { actions: [...CRU], scope: 'all' }, // manual-assisted matching
+    matching_policy: { actions: ['read', 'update', 'approve'], scope: 'all' }, // kill switch and first promotion; cannot switch on or tune (it also sets the scoring presets the rules use)
     analytics: { actions: ['read'], scope: 'all' },
     audit_log: { actions: ['read'], scope: 'all' }, // ADMIN tier only (ADR-0012)
   },
@@ -123,6 +125,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     verification: { actions: ['read'], scope: 'all' },
     verification_correction: { actions: ['read', 'approve'], scope: 'all' },
     credit_note: { actions: ['read'], scope: 'all' }, // sees them; creates centre logins, so does not approve money
+    matching_policy: { actions: ['read'], scope: 'all' }, // aggregate figures only
     analytics: { actions: ['read'], scope: 'all' },
     audit_log: { actions: ['read'], scope: 'all' }, // ADMIN tier only (ADR-0012)
   },
@@ -147,6 +150,7 @@ export const MATRIX: Record<Role, Partial<Record<Resource, Grant>>> = {
     esm_centre: { actions: ['read'], scope: 'all' },
     contractor_org: { actions: ['read'], scope: 'all' },
     match_suggestion: { actions: ['read'], scope: 'all' },
+    matching_policy: { actions: ['read', 'update', 'configure'], scope: 'all' }, // switches a territory on, tunes it, kill switch; does not approve promotions
     user_account: { actions: [...CRU, 'configure'], scope: 'all' }, // full lifecycle + role grants
     system_config: { actions: [...CRU, 'configure'], scope: 'all' },
     analytics: { actions: ['read'], scope: 'all' },
