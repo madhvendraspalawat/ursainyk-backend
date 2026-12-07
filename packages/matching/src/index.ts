@@ -4,3 +4,4 @@
 export * from './generate';
 export * from './lifecycle';
 export * from './refresh';
+export * from './rewards';

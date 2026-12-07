@@ -2,7 +2,9 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { SYSTEM_MATCHER_ID, withGlobalScope } from '@ursainyk/db';
+import { seedUser } from './seed-users';
 import {
+  computeRewards,
   expireDueSuggestions,
   generateForRequirement,
   noteAllOpenRequirements,
@@ -763,6 +765,196 @@ describe('matching: the matcher (e2e)', () => {
       expect(round).toMatchObject({ looked: 2, generated: 1, failed: 0 });
       expect(errors).toEqual([]);
       expect(await notes([gone, good])).toEqual([]);
+    });
+  });
+
+  describe('what a showing was worth, and the figures', () => {
+    const rewards = (requirementId: string) =>
+      db().matchReward.findMany({
+        where: { exposure: { suggestion: { requirementId } } },
+        include: { exposure: { select: { outcome: true } } },
+        orderBy: { exposureId: 'asc' },
+      });
+    const metrics = (token: string, territoryId: string) =>
+      request(http)
+        .get(
+          `/matching/metrics?territoryId=${territoryId}&from=2026-12-01&to=2027-06-30`,
+        )
+        .set('authorization', `Bearer ${token}`);
+
+    /** One accepted and joined, one dismissed, one left to lapse. */
+    async function lived(w: World) {
+      for (let i = 0; i < 3; i++) await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      const [a, b] = await suggestions(r);
+      await request(http)
+        .post(`/matching/suggestions/${a.id}/accept`)
+        .set('authorization', `Bearer ${w.esm}`)
+        .expect(201);
+      await request(http)
+        .post(`/matching/suggestions/${b.id}/dismiss`)
+        .set('authorization', `Bearer ${w.esm}`)
+        .expect(201);
+      await expireDueSuggestions(db(), later(7));
+      const staff = await db().user.findFirstOrThrow({
+        where: { centreMemberships: { some: { centreId: w.centreId } } },
+      });
+      // Joined 7 December; worked December and January, left in February.
+      const placement = await withGlobalScope(db(), async (tx) => {
+        const p = await tx.placement.findFirstOrThrow({
+          where: { requirementId: r, candidateId: a.candidateId },
+        });
+        return tx.placement.update({
+          where: { id: p.id },
+          data: { stage: 'JOINED', joinedAt: NOW },
+        });
+      });
+      for (const [period, outcome] of [
+        ['2026-12', 'ACTIVE'],
+        ['2027-01', 'ACTIVE'],
+        ['2027-02', 'LEFT'],
+      ] as const)
+        await db().verification.create({
+          data: {
+            placementId: placement.id,
+            period,
+            outcome,
+            submittedById: staff.id,
+          },
+        });
+      return r;
+    }
+
+    it('labels each showing: months worked, zero for turned down or ignored', async () => {
+      const w = await world();
+      const r = await lived(w);
+      const of = async (outcome: string) =>
+        (await rewards(r)).find((l) => l.exposure.outcome === outcome)!;
+
+      // Mid-January: the join is still being lived.
+      await computeRewards(db(), new Date('2027-01-15T06:00:00Z'));
+      expect(await of('ACCEPTED')).toMatchObject({
+        status: 'OPEN',
+        reward: null,
+        joined: true,
+        m1: 1,
+        m2: 1,
+        m3: 0,
+      });
+      expect(await of('DISMISSED')).toMatchObject({
+        status: 'FINAL',
+        reward: 0,
+        joined: false,
+        censored: false,
+      });
+      expect(await of('EXPIRED')).toMatchObject({ status: 'FINAL', reward: 0 });
+
+      // March: the three months are over, still correctable.
+      await computeRewards(db(), new Date('2027-03-10T06:00:00Z'));
+      expect(await of('ACCEPTED')).toMatchObject({
+        status: 'PROVISIONAL',
+        reward: 2,
+        labelVersion: 2,
+      });
+
+      // May: settled. Running it again changes nothing.
+      await computeRewards(db(), new Date('2027-05-10T06:00:00Z'));
+      expect(await of('ACCEPTED')).toMatchObject({
+        status: 'FINAL',
+        reward: 2,
+        labelVersion: 3,
+      });
+      await computeRewards(db(), new Date('2027-05-10T06:00:00Z'));
+      expect(await of('ACCEPTED')).toMatchObject({ labelVersion: 3 });
+      expect(await of('DISMISSED')).toMatchObject({ labelVersion: 1 });
+    });
+
+    it('a showing withdrawn because the requirement closed is left out of learning', async () => {
+      const w = await world();
+      await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      await withGlobalScope(db(), (tx) =>
+        tx.requirement.update({ where: { id: r }, data: { status: 'CLOSED' } }),
+      );
+      await generate(r, later(1));
+      await computeRewards(db(), later(2));
+      expect(await rewards(r)).toMatchObject([
+        { status: 'FINAL', censored: true, reward: null },
+      ]);
+    });
+
+    it('the figures per territory and arm add up', async () => {
+      const w = await world();
+      await lived(w);
+      await computeRewards(db(), new Date('2027-05-10T06:00:00Z'));
+      const res = await metrics(ops, w.territoryId).expect(200);
+      const body = res.body as {
+        from: string;
+        to: string;
+        items: Record<string, unknown>[];
+      };
+      expect(body).toMatchObject({ from: '2026-12-01', to: '2027-06-30' });
+      expect(body.items).toHaveLength(1);
+      expect(body.items[0]).toMatchObject({
+        territoryId: w.territoryId,
+        slates: 1,
+        shown: 3,
+        open: 0,
+        accepted: 1,
+        dismissed: 1,
+        expired: 1,
+        withdrawn: 0,
+        joined: 1,
+        matured: 3,
+        rewardMonths: 2,
+        suppressed: false,
+      });
+      expect(body.items[0].meanReward).toBeCloseTo(2 / 3, 9);
+      // A window that does not hold the showings holds nothing.
+      const empty = await request(http)
+        .get(
+          `/matching/metrics?territoryId=${w.territoryId}&from=2026-01-01&to=2026-01-31`,
+        )
+        .set('authorization', `Bearer ${ops}`)
+        .expect(200);
+      expect((empty.body as { items: unknown[] }).items).toEqual([]);
+    });
+
+    it('a reader who may only look does not see small counts, or a mean that gives one away', async () => {
+      const w = await world();
+      await lived(w);
+      await computeRewards(db(), new Date('2027-05-10T06:00:00Z'));
+      const manager = await seedUser({ roles: ['ESM_MANAGER'] });
+      const res = await metrics(
+        await login(app, manager.email),
+        w.territoryId,
+      ).expect(200);
+      expect((res.body as { items: unknown[] }).items[0]).toMatchObject({
+        shown: null,
+        accepted: null,
+        joined: null,
+        matured: null,
+        rewardMonths: null,
+        meanReward: null,
+        open: 0, // zero is not a small count
+        withdrawn: 0,
+        suppressed: true,
+      });
+    });
+
+    it('centres and contractors cannot read the figures; a bad date is refused', async () => {
+      const w = await world();
+      await metrics(w.esm, w.territoryId).expect(403);
+      await metrics(
+        await login(app, 'contractor@dev.local'),
+        w.territoryId,
+      ).expect(403);
+      await request(http)
+        .get('/matching/metrics?from=yesterday')
+        .set('authorization', `Bearer ${ops}`)
+        .expect(400);
     });
   });
 

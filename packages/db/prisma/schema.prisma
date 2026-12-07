@@ -407,27 +407,27 @@ enum RequirementStatus {
 /// strip orgId entirely (a stable uuid is itself correlatable identity).
 /// RLS territory policy gates the ESM feed; org scoping is app-level.
 model Requirement {
-  id             String            @id @default(uuid(7))
-  orgId          String
-  org            ContractorOrg     @relation(fields: [orgId], references: [id])
-  roleTitle      String
-  headcount      Int
-  city           String?
-  territoryId    String?
-  territory      Territory?        @relation(fields: [territoryId], references: [id])
-  salaryMinPaise BigInt?
-  salaryMaxPaise BigInt?
-  terms          String?
+  id                  String            @id @default(uuid(7))
+  orgId               String
+  org                 ContractorOrg     @relation(fields: [orgId], references: [id])
+  roleTitle           String
+  headcount           Int
+  city                String?
+  territoryId         String?
+  territory           Territory?        @relation(fields: [territoryId], references: [id])
+  salaryMinPaise      BigInt?
+  salaryMaxPaise      BigInt?
+  terms               String?
   /// What kind of job (vocabulary in @ursainyk/contracts). Null = not said.
   roleCategory        String?
   /// Language codes the person must speak; a candidate must have all of them.
   requiredLanguages   String[]          @default([])
   /// Least total experience, in months. Null = none asked.
   minExperienceMonths Int?
-  status         RequirementStatus @default(OPEN)
-  createdById    String?
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  status              RequirementStatus @default(OPEN)
+  createdById         String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
 
   suggestions MatchSuggestion[]
   placements  Placement[]
@@ -469,26 +469,26 @@ enum SuggestionSource {
 /// Ops suggests (placement:read only per matrix); ESM accepts → Placement.
 /// Both steps are MATCHING DecisionEvents (ADR-0012).
 model MatchSuggestion {
-  id            String           @id @default(uuid(7))
-  requirementId String
-  requirement   Requirement      @relation(fields: [requirementId], references: [id])
-  candidateId   String
-  candidate     Candidate        @relation(fields: [candidateId], references: [id])
-  suggestedById String
-  status        SuggestionStatus @default(SUGGESTED)
+  id                 String           @id @default(uuid(7))
+  requirementId      String
+  requirement        Requirement      @relation(fields: [requirementId], references: [id])
+  candidateId        String
+  candidate          Candidate        @relation(fields: [candidateId], references: [id])
+  suggestedById      String
+  status             SuggestionStatus @default(SUGGESTED)
   /// The pair's territory (a pair always shares one). Row security is keyed
   /// on it (ADR-0007). Null only on rows from before the rule, withdrawn.
-  territoryId   String?
-  source        SuggestionSource @default(MANUAL)
+  territoryId        String?
+  source             SuggestionSource @default(MANUAL)
   /// Position in the list the matcher showed. Null for a manual suggestion.
-  rank          Int?
+  rank               Int?
   /// When an undecided suggestion lapses. Null = never (manual).
-  expiresAt     DateTime?
+  expiresAt          DateTime?
   /// Reason codes shown with the suggestion. Codes only, no personal data.
-  explanation   Json?
+  explanation        Json?
   /// Who accepted or dismissed it, and when.
-  decidedById   String?
-  decidedAt     DateTime?
+  decidedById        String?
+  decidedAt          DateTime?
   /// Why it was dismissed: a fixed code, and an optional erasable note.
   dismissReasonCode  String?
   dismissNote        String?
@@ -498,8 +498,8 @@ model MatchSuggestion {
   /// suggestion a person made.
   currentExposureId  String?
   exposures          MatchExposure[]
-  createdAt     DateTime         @default(now())
-  updatedAt     DateTime         @updatedAt
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
 
   @@unique([requirementId, candidateId])
   @@index([territoryId, status])
@@ -761,26 +761,26 @@ enum MatchMode {
 /// The matcher's state in one territory. A territory with no row is OFF with
 /// the defaults below. `version` guards concurrent edits.
 model MatchPolicyState {
-  territoryId          String    @id
-  territory            Territory @relation(fields: [territoryId], references: [id])
-  mode                 MatchMode @default(OFF)
+  territoryId                String    @id
+  territory                  Territory @relation(fields: [territoryId], references: [id])
+  mode                       MatchMode @default(OFF)
   /// Stops generation at once, whatever the mode. Ops and Super Admin.
-  killSwitch           Boolean   @default(false)
+  killSwitch                 Boolean   @default(false)
   /// The model a LEARNED territory serves.
-  activeModelId        String?
+  activeModelId              String?
   /// Share of slots given to a candidate rules would not have shown.
-  explorationRate      Float     @default(0.1)
+  explorationRate            Float     @default(0.1)
   /// Share of requirements always ranked by rules, for comparison.
-  holdoutRate          Float     @default(0.2)
-  maxOpenPerCandidate  Int       @default(3)
-  suggestionTtlDays    Int       @default(7)
-  cooldownDays         Int       @default(14)
+  holdoutRate                Float     @default(0.2)
+  maxOpenPerCandidate        Int       @default(3)
+  suggestionTtlDays          Int       @default(7)
+  cooldownDays               Int       @default(14)
   firstPromotionApprovedAt   DateTime?
   firstPromotionApprovedById String?
-  rollbackCount        Int       @default(0)
-  version              Int       @default(1)
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  rollbackCount              Int       @default(0)
+  version                    Int       @default(1)
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
 }
 
 /// Which ranker a requirement's suggestions come from (ADR-0021). Assigned
@@ -796,7 +796,7 @@ enum MatchArm {
 /// new candidate (ADR-0021). Append-only. With its items it records what was
 /// shown, what could have been, and with what probability.
 model MatchSlate {
-  id                   String   @id @default(uuid(7))
+  id                   String           @id @default(uuid(7))
   requirementId        String
   territoryId          String
   generatedAt          DateTime
@@ -807,7 +807,7 @@ model MatchSlate {
   policyVersion        String
   modelId              String?
   /// Weight of the learned part; 0 under rules.
-  alpha                Float    @default(0)
+  alpha                Float            @default(0)
   featureSchemaVersion Int
   explorationRate      Float
   /// 32 hex characters. The slate replays exactly from it.
@@ -830,9 +830,9 @@ model MatchSlate {
 /// one change allowed is erasure. Keyed by pseudonym, never by candidate id
 /// (ADR-0012, ADR-0021).
 model MatchSlateItem {
-  id          String     @id @default(uuid(7))
+  id          String         @id @default(uuid(7))
   slateId     String
-  slate       MatchSlate @relation(fields: [slateId], references: [id])
+  slate       MatchSlate     @relation(fields: [slateId], references: [id])
   territoryId String
   /// Pseudonym from SubjectPseudonym.
   subjectKey  String
@@ -879,9 +879,44 @@ model MatchExposure {
   outcomeAt    DateTime?
   /// For WITHDRAWN: why. Says whether the cause lay outside the suggestion.
   reasonCode   String?
+  reward       MatchReward?
 
   @@index([suggestionId])
   @@index([territoryId, outcome])
+}
+
+enum RewardStatus {
+  /// Still being decided, or the three months are still running.
+  OPEN
+  /// The three months are over; their facts can still be corrected.
+  PROVISIONAL
+  /// Settled.
+  FINAL
+}
+
+/// What a showing was worth (ADR-0021): the months, out of the first three
+/// after joining, in which the person was verified as working. A projection
+/// of exposures, placements and verification facts, rebuilt nightly; the
+/// rule itself is computeReward in @ursainyk/engine-matching.
+model MatchReward {
+  exposureId   String        @id
+  exposure     MatchExposure @relation(fields: [exposureId], references: [id])
+  territoryId  String
+  /// Months worked, 0 to 3. Null while unknown or when left out of learning.
+  reward       Int?
+  /// The three months: 1 worked, 0 not, null not yet known.
+  m1           Int?
+  m2           Int?
+  m3           Int?
+  joined       Boolean
+  status       RewardStatus
+  /// Left out of learning: the outcome says nothing about the suggestion.
+  censored     Boolean
+  /// Goes up each time the label changes, so a model can say what it saw.
+  labelVersion Int           @default(1)
+  computedAt   DateTime
+
+  @@index([territoryId, status])
 }
 
 /// A requirement whose suggestions should be looked at again. One row per

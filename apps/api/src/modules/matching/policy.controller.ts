@@ -6,14 +6,17 @@ import {
   Param,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import {
+  MatchMetricsQuerySchema,
   MatchPolicyKillSchema,
   MatchPolicyPatchSchema,
 } from '@ursainyk/contracts';
 import { z } from 'zod';
 import { CurrentUser, type AuthUser } from '../identity/auth-user';
 import { Require } from '../identity/require.decorator';
+import { MatchMetricsService } from './metrics.service';
 import { MatchPolicyService } from './policy.service';
 
 const IdSchema = z.string().uuid();
@@ -23,6 +26,17 @@ const IdSchema = z.string().uuid();
  * switches a territory on and tunes it (configure); Ops and the Super Admin
  * can stop it at once (update); the ESM Manager can look.
  */
+@Controller('matching/metrics')
+export class MatchMetricsController {
+  constructor(private readonly metrics: MatchMetricsService) {}
+
+  @Get()
+  @Require('matching_policy:read')
+  get(@Query() query: unknown, @CurrentUser() actor: AuthUser) {
+    return this.metrics.metrics(actor, MatchMetricsQuerySchema.parse(query));
+  }
+}
+
 @Controller('matching/policy')
 export class MatchPolicyController {
   constructor(private readonly policy: MatchPolicyService) {}

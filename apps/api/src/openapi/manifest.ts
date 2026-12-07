@@ -409,6 +409,16 @@ export const ENDPOINTS: EndpointSpec[] = [
   },
   {
     method: 'get',
+    path: '/matching/metrics',
+    tag: 'matching',
+    summary:
+      'How the matcher is doing per territory and arm: showings, what centres did with them, joins and months worked. Counts only. A reader who may only look does not see counts below 5',
+    permission: 'matching_policy:read',
+    query: c.MatchMetricsQuerySchema,
+    response: c.MatchMetricsSchema,
+  },
+  {
+    method: 'get',
     path: '/matching/policy',
     tag: 'matching',
     summary:

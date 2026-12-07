@@ -58,3 +58,47 @@ export const MatchPolicySchema = z.object({
   updatedAt: z.string().nullable(),
 });
 export const MatchPolicyListSchema = z.object({ items: z.array(MatchPolicySchema) });
+
+/** Figures for a window of showings. Dates are calendar dates, India time. */
+export const MatchMetricsQuerySchema = z.object({
+  territoryId: z.string().uuid().optional(),
+  /** First day, 'YYYY-MM-DD'. Default: 90 days before `to`. */
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  /** Last day, 'YYYY-MM-DD'. Default: today. */
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+export type MatchMetricsQuery = z.infer<typeof MatchMetricsQuerySchema>;
+
+const Count = z.number().int().nullable();
+
+/**
+ * One territory and arm. Counts are of showings made in the window. A count
+ * given as null was withheld because it was small (see `suppressed`).
+ */
+export const MatchMetricsRowSchema = z.object({
+  territoryId: z.string().uuid(),
+  arm: z.enum(['RULES', 'RULES_HOLDOUT', 'LEARNED']),
+  slates: Count,
+  shown: Count,
+  /** Shown from outside the rules' top picks. */
+  explored: Count,
+  open: Count,
+  accepted: Count,
+  dismissed: Count,
+  expired: Count,
+  withdrawn: Count,
+  joined: Count,
+  /** Showings whose three months are over and that count toward learning. */
+  matured: Count,
+  /** Months worked across matured showings. */
+  rewardMonths: Count,
+  /** rewardMonths / matured; null when there are none, or withheld. */
+  meanReward: z.number().nullable(),
+  /** True when small counts in this row were withheld. */
+  suppressed: z.boolean(),
+});
+export const MatchMetricsSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  items: z.array(MatchMetricsRowSchema),
+});

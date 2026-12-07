@@ -1,6 +1,7 @@
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import type { Db } from '@ursainyk/db';
 import {
+  computeRewards,
   noteAllOpenRequirements,
   noteRequirementsForEvent,
   runMatchingRound,
@@ -24,7 +25,8 @@ interface OutboxJob {
  * The matcher's two schedules (ADR-0021):
  *  - a round every minute: lapse what is due, look at noted requirements;
  *  - a sweep each night at 02:30 India time, noting every open requirement
- *    where the matcher runs, clear of the 06:00 daily cycles.
+ *    where the matcher runs, clear of the 06:00 daily cycles;
+ *  - reward labels brought up to date at 02:45.
  */
 export async function scheduleMatching(connection: ConnectionOptions): Promise<Queue> {
   const queue = new Queue(MATCHING_ROUNDS_QUEUE, { connection });
@@ -37,6 +39,11 @@ export async function scheduleMatching(connection: ConnectionOptions): Promise<Q
     'matching-sweep',
     { pattern: '30 2 * * *', tz: 'Asia/Kolkata' },
     { name: 'sweep', opts: { removeOnComplete: 30 } },
+  );
+  await queue.upsertJobScheduler(
+    'matching-rewards',
+    { pattern: '45 2 * * *', tz: 'Asia/Kolkata' },
+    { name: 'rewards', opts: { removeOnComplete: 30 } },
   );
   return queue;
 }
@@ -71,6 +78,11 @@ export function startMatchingRoundsWorker(connection: ConnectionOptions, db: Db)
       if (job.name === 'sweep') {
         const noted = await noteAllOpenRequirements(db, now);
         log.info('matching: sweep', { noted });
+        return;
+      }
+      if (job.name === 'rewards') {
+        const run = await computeRewards(db, now);
+        log.info('matching: rewards', { ...run });
         return;
       }
       const result = await runMatchingRound(db, {

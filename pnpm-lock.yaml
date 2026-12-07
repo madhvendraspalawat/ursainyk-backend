@@ -370,6 +370,9 @@ importers:
       '@ursainyk/db':
         specifier: workspace:^
         version: link:../db
+      '@ursainyk/engine-billing':
+        specifier: workspace:^
+        version: link:../engine-billing
       '@ursainyk/engine-matching':
         specifier: workspace:^
         version: link:../engine-matching
