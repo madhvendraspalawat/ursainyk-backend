@@ -1,0 +1,26 @@
+{
+  "name": "@ursainyk/engine-matching",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pure matching engine: filters, features, rules ranker, exploration with exact propensities, reward (ADR-0021)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "echo \"(lint) @ursainyk/engine-matching — no linter configured yet\"",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@ursainyk/engine-billing": "workspace:^"
+  },
+  "devDependencies": {
+    "@ursainyk/config": "workspace:*",
+    "typescript": "~5.9.3",
+    "tsx": "^4.20.0",
+    "@types/node": "^24.0.0"
+  }
+}
