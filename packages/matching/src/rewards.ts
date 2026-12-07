@@ -61,6 +61,7 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
           territoryId: true,
           outcome: true,
           outcomeAt: true,
+          shownAt: true,
           reasonCode: true,
           reward: true,
           suggestion: {
@@ -78,9 +79,12 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
           if (e.reward) await tx.matchReward.delete({ where: { exposureId: e.id } });
           continue;
         }
-        // Only an accepted showing can have a join behind it.
+        // An accepted showing may have a join behind it. So may one that
+        // lapsed or was withdrawn, if the centre then placed that very
+        // person for that very job: the suggestion was taken up after all,
+        // only not through the button.
         const placement =
-          e.outcome === 'ACCEPTED'
+          e.outcome === 'ACCEPTED' || e.outcome === 'EXPIRED' || e.outcome === 'WITHDRAWN'
             ? await tx.placement.findUnique({
                 where: {
                   candidateId_requirementId: {
@@ -90,6 +94,7 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
                 },
                 select: {
                   joinedAt: true,
+                  createdAt: true,
                   verifications: {
                     where: CURRENT_FACT,
                     select: { period: true, outcome: true },
@@ -97,15 +102,18 @@ export async function computeRewards(db: Db, now: Date): Promise<RewardRun> {
                 },
               })
             : null;
+        const takenUpLater =
+          e.outcome !== 'ACCEPTED' && !!placement && placement.createdAt >= e.shownAt;
         const label = computeReward(
           {
-            outcome: e.outcome,
+            outcome: takenUpLater ? 'ACCEPTED' : e.outcome,
             withdrawnForOutsideCause:
               e.reasonCode !== null &&
               (OUTSIDE_CAUSES as readonly string[]).includes(e.reasonCode),
-            decidedAt: e.outcomeAt,
-            joinedAt: placement?.joinedAt ?? null,
-            facts: placement?.verifications.map((v) => ({
+            decidedAt: takenUpLater ? placement.createdAt : e.outcomeAt,
+            joinedAt:
+              e.outcome === 'ACCEPTED' || takenUpLater ? (placement?.joinedAt ?? null) : null,
+            facts: (e.outcome === 'ACCEPTED' || takenUpLater ? placement : null)?.verifications.map((v) => ({
               period: v.period,
               billable: isBillable(v.outcome),
             })),

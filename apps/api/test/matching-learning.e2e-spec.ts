@@ -84,6 +84,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
   let manager: string;
   let territories: { territoryId: string; centreId: string }[];
   let serial = 0;
+  /** The model the first cycle trained and Ops approved. */
+  let goodModelId = '';
 
   const as = (token: string) => ({ authorization: `Bearer ${token}` });
 
@@ -399,6 +401,7 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
         period: '2028-01',
       });
       if (outcome.status !== 'evaluated') throw new Error('not evaluated');
+      goodModelId = outcome.modelId;
 
       const model = await db().matchModel.findUniqueOrThrow({
         where: { id: outcome.modelId },
@@ -739,8 +742,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
 
     it('a model that fails its checksum ranks nobody: rules draw the slate, and the territory is taken back', async () => {
       const { territoryId } = territories[0];
-      const good = await db().matchModel.findFirstOrThrow({
-        where: { status: 'ACTIVE' },
+      const good = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
       });
       // A model whose stored checksum does not match its artefact.
       const tampered = await db().matchModel.create({
@@ -804,8 +807,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
     it('is rolled back by the monthly comparison, once', async () => {
       const made = await seedOtherCentre();
       const { territoryId } = made;
-      const model = await db().matchModel.findFirstOrThrow({
-        where: { status: 'ACTIVE' },
+      const model = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
       });
       await db().matchPolicyState.create({
         data: {
@@ -862,8 +865,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
     it('arms that do alike are left alone, and compared only once a month', async () => {
       const made = await seedOtherCentre();
       const { territoryId } = made;
-      const model = await db().matchModel.findFirstOrThrow({
-        where: { status: 'ACTIVE' },
+      const model = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
       });
       await db().matchPolicyState.create({
         data: { territoryId, mode: 'LEARNED', activeModelId: model.id },
@@ -905,12 +908,96 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
     });
   });
 
+  describe('a territory where the matcher keeps failing', () => {
+    it('is taken back to rules, and the model it served is no longer marked as serving', async () => {
+      const made = await seedOtherCentre();
+      const { territoryId } = made;
+      const other = await seedOtherCentre();
+      // A model of its own, served by this territory and one other.
+      const base = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
+      });
+      const model = await db().matchModel.create({
+        data: {
+          createdAt: NOW,
+          kind: base.kind,
+          trainerVersion: base.trainerVersion,
+          featureSchemaVersion: base.featureSchemaVersion,
+          dataCutoff: base.dataCutoff,
+          trainRows: base.trainRows,
+          datasetHash: base.datasetHash,
+          artefact: base.artefact as object,
+          artefactSha256: base.artefactSha256,
+          status: 'ACTIVE',
+        },
+      });
+      for (const id of [territoryId, other.territoryId])
+        await db().matchPolicyState.create({
+          data: { territoryId: id, mode: 'LEARNED', activeModelId: model.id },
+        });
+      // Ten failed generations in the last week, and not one slate.
+      await db().matchPolicyEvent.createMany({
+        data: Array.from({ length: 10 }, (_, i) => ({
+          territoryId,
+          at: ago(i / 2),
+          kind: 'GENERATION_FAILED',
+          actorType: 'service',
+          actorId: 'worker:matcher',
+        })),
+      });
+      const outcome = await runMonitor(db(), NOW);
+      expect(outcome.rolledBack).toContainEqual({
+        territoryId,
+        reasons: ['GENERATION_ERRORS'],
+      });
+      expect((await policy(territoryId)).mode).toBe('RULES');
+      // The other territory still serves it.
+      expect(
+        (await db().matchModel.findUniqueOrThrow({ where: { id: model.id } }))
+          .status,
+      ).toBe('ACTIVE');
+      // A person takes that one off the learned ranker: now nobody serves it.
+      await request(http)
+        .patch(`/matching/policy/${other.territoryId}`)
+        .set(as(root))
+        .send({ expectedVersion: 1, mode: 'RULES' })
+        .expect(200);
+      expect(
+        (await db().matchModel.findUniqueOrThrow({ where: { id: model.id } }))
+          .status,
+      ).toBe('CANDIDATE');
+    });
+
+    it('nine failures, or failures that are a small share of what it generated, are not enough', async () => {
+      const made = await seedOtherCentre();
+      const { territoryId } = made;
+      await db().matchPolicyState.create({
+        data: { territoryId, mode: 'LEARNED', activeModelId: goodModelId },
+      });
+      await db().matchPolicyEvent.createMany({
+        data: Array.from({ length: 9 }, (_, i) => ({
+          territoryId,
+          at: ago(i / 2),
+          kind: 'GENERATION_FAILED',
+          actorType: 'service',
+          actorId: 'worker:matcher',
+        })),
+      });
+      expect(
+        (await runMonitor(db(), NOW)).rolledBack.some(
+          (r) => r.territoryId === territoryId,
+        ),
+      ).toBe(false);
+      expect((await policy(territoryId)).mode).toBe('LEARNED');
+    });
+  });
+
   describe('what a person decided, the matcher does not undo', () => {
     it('a territory taken off the learned ranker by hand needs approval again', async () => {
       const made = await seedOtherCentre();
       const { territoryId } = made;
-      const model = await db().matchModel.findFirstOrThrow({
-        where: { status: 'ACTIVE' },
+      const model = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
       });
       await db().matchPolicyState.create({
         data: {
@@ -1020,8 +1107,8 @@ describe('matching: learning, promotion and rollback (e2e)', () => {
 
   describe('what the database itself refuses', () => {
     it('changing a model after it is written, or reviving a corrupt one', async () => {
-      const model = await db().matchModel.findFirstOrThrow({
-        where: { status: 'ACTIVE' },
+      const model = await db().matchModel.findUniqueOrThrow({
+        where: { id: goodModelId },
       });
       await expect(
         db().matchModel.update({

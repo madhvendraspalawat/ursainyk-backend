@@ -8,7 +8,11 @@ import type {
   MatchPromotionListQuery,
 } from '@ursainyk/contracts';
 import type { MatchPromotion, Prisma } from '@ursainyk/db';
-import { loadServingModel, ModelUnusableError } from '@ursainyk/matching';
+import {
+  loadServingModel,
+  ModelUnusableError,
+  syncModelStatus,
+} from '@ursainyk/matching';
 import { canPermission } from '@ursainyk/rbac';
 import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
@@ -114,7 +118,7 @@ export class MatchPromotionsService {
     const now = this.clock.now();
 
     return this.prisma.db.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR NO KEY UPDATE`;
 
       // Claim. Of two people deciding at once, one wins; the other is told.
       const { count } = await tx.matchPromotion.updateMany({
@@ -160,10 +164,6 @@ export class MatchPromotionsService {
             'the model in this request can no longer be used',
           );
         }
-        await tx.matchModel.update({
-          where: { id: current.modelId },
-          data: { status: 'ACTIVE' },
-        });
         const before = {
           mode: state.mode,
           activeModelId: state.activeModelId,
@@ -181,6 +181,7 @@ export class MatchPromotionsService {
             version: state.version + 1,
           },
         });
+        await syncModelStatus(tx, current.modelId);
         await tx.matchPolicyEvent.create({
           data: {
             territoryId,

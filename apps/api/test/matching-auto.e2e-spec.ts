@@ -448,6 +448,15 @@ describe('matching: the matcher (e2e)', () => {
         where: { action: 'match.accept', entityId: s.id },
       });
       expect(audit.data).toMatchObject({ viaPlacement: true });
+      // And it is captured as a decision on the suggestion, like any accept.
+      const decision = await db().decisionEvent.findFirstOrThrow({
+        where: { decisionType: 'MATCHING', label: 'accepted' },
+        orderBy: { at: 'desc' },
+      });
+      expect(decision.context).toMatchObject({
+        requirementId: r,
+        viaPlacement: true,
+      });
     });
   });
 
@@ -653,6 +662,148 @@ describe('matching: the matcher (e2e)', () => {
           (l) => l.reward === 0 && !l.censored && l.status === 'FINAL',
         ),
       ).toBe(true);
+    });
+  });
+
+  describe('keeping the matcher within bounds', () => {
+    it('candidates the centre is already working on count: accepting does not bring three more', async () => {
+      const w = await world();
+      for (let i = 0; i < 9; i++) await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      for (const s of await suggestions(r))
+        await request(http)
+          .post(`/matching/suggestions/${s.id}/accept`)
+          .set('authorization', `Bearer ${w.esm}`)
+          .expect(201);
+      // Three people in the centre's pipeline for one seat: enough.
+      expect(await generate(r, later(1))).toMatchObject({
+        status: 'skipped',
+        reason: 'ENOUGH_OPEN',
+      });
+      expect(await slates(r)).toHaveLength(1);
+    });
+
+    it('stopping a territory takes back what the matcher has open there, and it is left out of learning', async () => {
+      const w = await world();
+      for (let i = 0; i < 3; i++) await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      await request(http)
+        .post(`/matching/policy/${w.territoryId}/kill`)
+        .set('authorization', `Bearer ${ops}`)
+        .send({ note: 'bad suggestions reported' })
+        .expect(200);
+      const rows = await suggestions(r);
+      expect(rows).toHaveLength(3);
+      expect(
+        rows.every(
+          (s) =>
+            s.status === 'WITHDRAWN' &&
+            s.withdrawReasonCode === 'MATCHING_STOPPED',
+        ),
+      ).toBe(true);
+      expect((await exposures(r)).every((e) => e.outcome === 'WITHDRAWN')).toBe(
+        true,
+      );
+      // A centre can no longer act on them.
+      await request(http)
+        .post(`/matching/suggestions/${rows[0].id}/accept`)
+        .set('authorization', `Bearer ${w.esm}`)
+        .expect(400);
+      await computeRewards(db(), later(1));
+      const labels = await db().matchReward.findMany({
+        where: { exposure: { suggestion: { requirementId: r } } },
+      });
+      expect(labels.every((l) => l.censored && l.reward === null)).toBe(true);
+    });
+
+    it('a suggestion left to lapse, then taken up by placing that person directly, is not labelled as ignored', async () => {
+      const w = await world();
+      const person = await candidate(w);
+      const r = await requirement(w);
+      await generate(r);
+      await expireDueSuggestions(db(), later(7));
+      await computeRewards(db(), later(8));
+      const label = () =>
+        db().matchReward.findFirstOrThrow({
+          where: { exposure: { suggestion: { requirementId: r } } },
+        });
+      expect(await label()).toMatchObject({ status: 'FINAL', reward: 0 });
+      // The centre places that very person for that very job, by hand.
+      await withGlobalScope(db(), (tx) =>
+        tx.placement.create({
+          data: {
+            candidateId: person,
+            requirementId: r,
+            territoryId: w.territoryId,
+            centreId: w.centreId,
+            stage: 'JOINED',
+            joinedAt: later(9),
+            createdAt: later(9),
+          },
+        }),
+      );
+      await computeRewards(db(), later(10));
+      // Taken up after all: the join is being lived, the label is open again.
+      expect(await label()).toMatchObject({
+        status: 'OPEN',
+        reward: null,
+        joined: true,
+        labelVersion: 2,
+      });
+    });
+
+    it('a requirement that keeps failing does not hold up the others, is recorded, and is dropped after five tries', async () => {
+      const w = await world();
+      await candidate(w);
+      const bad = await requirement(w);
+      const good = await requirement(w);
+      await db().matchRefreshRequest.deleteMany({});
+      await db().matchRefreshRequest.createMany({
+        data: [
+          { requirementId: bad, reason: 'test', requestedAt: later(-2) },
+          { requirementId: good, reason: 'test', requestedAt: later(-1) },
+        ],
+      });
+      const failing: typeof generateForRequirement = (database, id, opts) => {
+        if (id === bad) throw new Error('cannot generate');
+        return generateForRequirement(database, id, opts);
+      };
+      const errors: string[] = [];
+      const first = await runMatchingRound(db(), {
+        now: NOW,
+        limit: 10,
+        generate: failing,
+        onError: (id) => errors.push(id),
+      });
+      expect(first).toMatchObject({ looked: 1, generated: 1, failed: 1 });
+      expect(errors).toEqual([bad]);
+      // The good one was done; the bad one waits at the back of the line.
+      const [note] = await db().matchRefreshRequest.findMany({});
+      expect(note).toMatchObject({
+        requirementId: bad,
+        attempts: 1,
+        requestedAt: NOW,
+      });
+      expect(
+        await db().matchPolicyEvent.count({
+          where: { territoryId: w.territoryId, kind: 'GENERATION_FAILED' },
+        }),
+      ).toBe(1);
+      // Four more tries and it is dropped.
+      for (let i = 1; i <= 4; i++)
+        await runMatchingRound(db(), {
+          now: later(i),
+          limit: 10,
+          generate: failing,
+        });
+      expect(await db().matchRefreshRequest.count()).toBe(0);
+      expect(
+        await db().matchPolicyEvent.count({
+          where: { territoryId: w.territoryId, kind: 'GENERATION_FAILED' },
+        }),
+      ).toBe(5);
     });
   });
 

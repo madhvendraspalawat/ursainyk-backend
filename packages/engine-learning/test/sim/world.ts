@@ -11,6 +11,7 @@ import {
 } from '@ursainyk/engine-matching';
 import {
   alphaForLook,
+  always,
   artefactScorer,
   buildArtefact,
   evaluatePolicy,
@@ -34,6 +35,22 @@ export const seedOf = (label: string) =>
 export interface World {
   /** 0: rules are already the best order. 1: rules miss real signal. */
   signal: number;
+  /**
+   * Harsher, closer to a real deployment. All default to off.
+   *  - flat: nothing about a candidate changes the outcome at all, so every
+   *    ranker is exactly as good as every other. The boundary of "no
+   *    better than rules".
+   *  - contention: a requirement has one seat. Of the candidates accepted
+   *    for it only the first joins, so the showings in a slate are not
+   *    independent, which the estimate assumes they are.
+   *  - hidden: how strongly the outcome depends on something about the
+   *    candidate that the learner cannot see.
+   *  - shock: how much a territory's whole week moves together.
+   */
+  flat?: boolean;
+  contention?: boolean;
+  hidden?: number;
+  shock?: number;
   slatesPerMonth: number;
   territories: number;
   /** Candidates eligible per requirement. */
@@ -70,9 +87,14 @@ function candidate(rng: Rng): FeatureVector {
  * relevant experience and several languages is accepted more and stays
  * longer than the rules' score says: the rules do not look at either.
  */
-function truth(world: World, f: FeatureVector) {
+function truth(world: World, f: FeatureVector, unseen: number, week: number) {
   const rule = RULES_V1.score(f);
-  const extra = world.signal * (1.6 * f.relevantExperience + 1.2 * f.languageCount - 1.55);
+  if (world.flat) {
+    const accept = sigmoid(-0.4 + week);
+    return { accept, join: 0.75, stay: 0.6, expected: accept * 0.75 * 3 * 0.6 };
+  }
+  const extra =
+    world.signal * (1.6 * f.relevantExperience + 1.2 * f.languageCount - 1.55) + unseen + week;
   const accept = sigmoid(-1.2 + 2.5 * rule + extra);
   const join = 0.75;
   const stay = sigmoid(0.2 + 1.5 * rule + extra);
@@ -90,21 +112,34 @@ export interface SimSlate extends LoggedSlate {
 
 export function generateMonth(world: World, month: number, rng: Rng): SimSlate[] {
   const slates: SimSlate[] = [];
+  // One draw per territory and week: everything shown there moves with it.
+  const weekly = new Map<string, number>();
+  const shockOf = (cluster: string) => {
+    if (!world.shock) return 0;
+    if (!weekly.has(cluster)) weekly.set(cluster, world.shock * (rng.next() - 0.5) * 2);
+    return weekly.get(cluster)!;
+  };
   for (let s = 0; s < world.slatesPerMonth; s++) {
     const territory = s % world.territories;
+    const cluster = `t${territory}:w${month * 4 + (s % 4)}`;
+    const week = shockOf(cluster);
     const pool = Array.from({ length: world.pool }, () => candidate(rng));
+    // What the learner cannot see about each candidate.
+    const unseen = new Map(pool.map((f) => [f, (world.hidden ?? 0) * (rng.next() - 0.5) * 2]));
+    let seatTaken = false;
     const ranked = pool
       .map((f, i) => ({ item: { f, i }, score: RULES_V1.score(f) }))
       .sort((a, b) => b.score - a.score || a.item.i - b.item.i);
     const drawn = drawSlate(ranked, world.k, world.eps, rngFromSeed(seedOf(`${month}:${s}:${rng.next()}`)));
     const items: SimItem[] = drawn.map((d) => {
-      const t = truth(world, d.item.f);
+      const t = truth(world, d.item.f, unseen.get(d.item.f) ?? 0, week);
       let reward: number | null = null;
       let accepted = false;
       let joined = false;
       if (d.shown) {
         accepted = rng.next() < t.accept;
-        joined = accepted && rng.next() < t.join;
+        joined = accepted && rng.next() < t.join && !(world.contention && seatTaken);
+        if (joined) seatTaken = true;
         reward = 0;
         if (joined) for (let m = 0; m < 3; m++) reward += bern(rng, t.stay);
       }
@@ -122,7 +157,7 @@ export function generateMonth(world: World, month: number, rng: Rng): SimSlate[]
     });
     slates.push({
       month,
-      cluster: `t${territory}:w${month * 4 + (s % 4)}`,
+      cluster,
       territoryId: `t${territory}`,
       k: world.k,
       items,
@@ -193,8 +228,9 @@ export function replicate(
     const model = train(months.slice(0, evalFrom).flat(), l2);
     const window = months.slice(evalFrom, evalFrom + evalMonths).flat();
     const scorer = artefactScorer(model, 1);
+    const served = always(scorer);
     const verdict = promotionGate(
-      evaluatePolicy(window, scorer, {
+      evaluatePolicy(window, served, {
         alpha: alphaForLook(look, spec.alphaTotal),
         seed: seedOf(`boot:${label}:${look}`),
         l2: L2,

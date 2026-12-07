@@ -14,6 +14,25 @@ export const artefactHash = (artefact: unknown) => sha256(canonicalJson(artefact
 export class ModelUnusableError extends Error {}
 
 /**
+ * Keep a model's status true: ACTIVE while some territory serves it,
+ * CANDIDATE once none does. A corrupt model stays corrupt. Call after any
+ * change to which model a territory serves, in the same transaction.
+ */
+export async function syncModelStatus(
+  tx: Prisma.TransactionClient,
+  modelId: string | null,
+): Promise<void> {
+  if (!modelId) return;
+  const serving = await tx.matchPolicyState.count({
+    where: { mode: 'LEARNED', activeModelId: modelId },
+  });
+  await tx.matchModel.updateMany({
+    where: { id: modelId, status: serving > 0 ? 'CANDIDATE' : 'ACTIVE' },
+    data: { status: serving > 0 ? 'ACTIVE' : 'CANDIDATE' },
+  });
+}
+
+/**
  * A model that is fit to rank: it exists, is not marked corrupt, its
  * artefact matches its checksum, and it was fitted on the features and
  * rules this code computes.

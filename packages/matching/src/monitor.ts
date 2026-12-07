@@ -2,10 +2,15 @@ import { withGlobalScope, type Db, type MatchArm, type Prisma } from '@ursainyk/
 import { periodOf, previousPeriod, nextPeriodStart } from '@ursainyk/engine-billing';
 import { rollbackDecision, ROLLBACK_V1, type ArmStats } from '@ursainyk/engine-learning';
 import { claimRun, MATURITY_DAYS } from './learning';
-import { loadServingModel, ModelUnusableError } from './models';
+import { loadServingModel, ModelUnusableError, syncModelStatus } from './models';
 import { changePolicyAsMatcher, lockTerritoryRow } from './policy';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Generation failures are counted over this many days ... */
+export const ERROR_WINDOW_DAYS = 7;
+/** ... and matter from this many, when they are more than this share of all attempts that either failed or produced a slate. */
+export const MIN_FAILURES = 10;
+export const MAX_FAILURE_SHARE = 0.05;
 
 export interface MonitorOutcome {
   /** Territories on a learned ranker that were looked at. */
@@ -110,6 +115,25 @@ export async function runMonitor(db: Db, now: Date): Promise<MonitorOutcome> {
       reasons = ['MODEL_UNUSABLE'];
     }
 
+    // The matcher keeps failing here: too many generations in the last week
+    // ended in an error. Whatever the cause, the simpler ranker is safer.
+    if (reasons.length === 0) {
+      const since = new Date(now.getTime() - ERROR_WINDOW_DAYS * DAY_MS);
+      const [failures, slates] = await Promise.all([
+        db.matchPolicyEvent.count({
+          where: { territoryId, kind: 'GENERATION_FAILED', at: { gte: since } },
+        }),
+        withGlobalScope(db, (tx) =>
+          tx.matchSlate.count({ where: { territoryId, generatedAt: { gte: since } } }),
+        ),
+      ]);
+      if (
+        failures >= MIN_FAILURES &&
+        failures / (failures + slates) > MAX_FAILURE_SHARE
+      )
+        reasons = ['GENERATION_ERRORS'];
+    }
+
     // The month's comparison, once. The run is marked finished only AFTER
     // any rollback it calls for has been made: a crash in between leaves it
     // unfinished, and it is done again rather than lost.
@@ -154,6 +178,7 @@ export async function runMonitor(db: Db, now: Date): Promise<MonitorOutcome> {
         kind: 'ROLLED_BACK',
         detail: { reasons, modelId: current.activeModelId },
       });
+      await syncModelStatus(tx, current.activeModelId);
       return true;
     });
     await finishRun();

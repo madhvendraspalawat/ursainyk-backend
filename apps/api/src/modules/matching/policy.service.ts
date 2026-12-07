@@ -7,7 +7,14 @@ import {
   MATCH_POLICY_DEFAULTS,
   type MatchPolicyPatch,
 } from '@ursainyk/contracts';
-import type { MatchPolicyState, Prisma, Territory } from '@ursainyk/db';
+import {
+  withGlobalScope,
+  type MatchPolicyState,
+  type Prisma,
+  type Territory,
+} from '@ursainyk/db';
+import { closeOpenAutoSuggestions, syncModelStatus } from '@ursainyk/matching';
+import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
@@ -78,6 +85,7 @@ export class MatchPolicyService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly clock: Clock,
   ) {}
 
   async list(): Promise<{ items: MatchPolicyView[] }> {
@@ -160,63 +168,82 @@ export class MatchPolicyService {
     ) => { after: Settings; kind: string; changed: string[] } | null,
     note?: string,
   ): Promise<MatchPolicyView> {
-    return this.prisma.db.$transaction(async (tx: Prisma.TransactionClient) => {
-      // The territory row always exists, so it is the lock: two changes to
-      // one territory, including the very first, run one after the other.
-      await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR UPDATE`;
-      const territory = await tx.territory.findUnique({
-        where: { id: territoryId },
-      });
-      if (!territory) throw new NotFoundException('territory not found');
-      const state = await tx.matchPolicyState.findUnique({
-        where: { territoryId },
-      });
-      const decision = decide(state);
-      if (!decision) return toView(territory, state);
+    // Under the unrestricted scope: stopping the matcher reaches into the
+    // territory's suggestions, which are row-secured.
+    return withGlobalScope(
+      this.prisma.db,
+      async (tx: Prisma.TransactionClient) => {
+        // The territory row always exists, so it is the lock: two changes to
+        // one territory, including the very first, run one after the other.
+        await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR NO KEY UPDATE`;
+        const territory = await tx.territory.findUnique({
+          where: { id: territoryId },
+        });
+        if (!territory) throw new NotFoundException('territory not found');
+        const state = await tx.matchPolicyState.findUnique({
+          where: { territoryId },
+        });
+        const decision = decide(state);
+        if (!decision) return toView(territory, state);
 
-      const { after, kind, changed } = decision;
-      // A person took the territory off the learned ranker. That is a
-      // decision against it, so the matcher may not put it back by itself:
-      // the next promotion here needs approval again.
-      const leftLearned = state?.mode === 'LEARNED' && after.mode !== 'LEARNED';
-      const saved = state
-        ? await tx.matchPolicyState.update({
-            where: { territoryId },
-            data: {
-              ...after,
-              version: state.version + 1,
-              ...(leftLearned && {
-                firstPromotionApprovedAt: null,
-                firstPromotionApprovedById: null,
-              }),
-            },
-          })
-        : await tx.matchPolicyState.create({
-            data: { territoryId, ...after },
-          });
-      await tx.matchPolicyEvent.create({
-        data: {
-          territoryId,
-          kind,
-          actorType: 'user',
-          actorId: actor.userId,
-          before: settingsOf(state),
-          after,
-          note: note ?? null,
-        },
-      });
-      await this.audit.record(
-        {
-          actorType: 'user',
-          actorId: actor.userId,
-          action: `matching.${kind.toLowerCase()}`,
-          entity: 'MatchPolicy',
-          entityId: territoryId,
-          data: { changed }, // setting names only
-        },
-        tx,
-      );
-      return toView(territory, saved);
-    });
+        const { after, kind, changed } = decision;
+        // A person took the territory off the learned ranker. That is a
+        // decision against it, so the matcher may not put it back by itself:
+        // the next promotion here needs approval again.
+        const leftLearned =
+          state?.mode === 'LEARNED' && after.mode !== 'LEARNED';
+        const saved = state
+          ? await tx.matchPolicyState.update({
+              where: { territoryId },
+              data: {
+                ...after,
+                version: state.version + 1,
+                ...(leftLearned && {
+                  firstPromotionApprovedAt: null,
+                  firstPromotionApprovedById: null,
+                }),
+              },
+            })
+          : await tx.matchPolicyState.create({
+              data: { territoryId, ...after },
+            });
+        // The model it was serving may now serve nobody.
+        if (leftLearned) await syncModelStatus(tx, state.activeModelId);
+        // Stopping means stopping: what the matcher has open in the territory
+        // is taken back, not left for centres to act on for days. It says
+        // nothing against those suggestions, so they are left out of learning.
+        if (kind === 'KILLED')
+          await closeOpenAutoSuggestions(
+            tx,
+            { territoryId },
+            'WITHDRAWN',
+            'MATCHING_STOPPED',
+            this.clock.now(),
+          );
+        await tx.matchPolicyEvent.create({
+          data: {
+            territoryId,
+            kind,
+            actorType: 'user',
+            actorId: actor.userId,
+            before: settingsOf(state),
+            after,
+            note: note ?? null,
+          },
+        });
+        await this.audit.record(
+          {
+            actorType: 'user',
+            actorId: actor.userId,
+            action: `matching.${kind.toLowerCase()}`,
+            entity: 'MatchPolicy',
+            entityId: territoryId,
+            data: { changed }, // setting names only
+          },
+          tx,
+        );
+        return toView(territory, saved);
+      },
+    );
   }
 }

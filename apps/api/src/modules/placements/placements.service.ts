@@ -16,6 +16,7 @@ import { addDays, istDate, istNoon } from '@ursainyk/engine-billing';
 import { scopeOf } from '@ursainyk/rbac';
 import { Clock } from '../../common/clock';
 import { AuditService } from '../audit/audit.service';
+import { DecisionService } from '../audit/decision.service';
 import { OutboxService } from '../notifications/outbox.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthUser } from '../identity/auth-user';
@@ -40,6 +41,7 @@ export class PlacementsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly clock: Clock,
+    private readonly decisions: DecisionService,
   ) {}
 
   /**
@@ -53,6 +55,21 @@ export class PlacementsService {
     candidateId: string,
     requirementId: string,
   ): Promise<{ placement: Placement; created: boolean }> {
+    // Is the centre placing someone it was also suggested? Then this is a
+    // decision on that suggestion, and is captured as one (ADR-0012). The
+    // pseudonym is fetched before the transaction, as everywhere.
+    const suggested = await withTerritoryScope(
+      this.prisma.db,
+      actor.territoryIds,
+      (tx) =>
+        tx.matchSuggestion.findFirst({
+          where: { candidateId, requirementId, status: 'SUGGESTED' },
+          select: { id: true },
+        }),
+    );
+    const subjectKey = suggested
+      ? await this.decisions.pseudonymFor('candidate', candidateId)
+      : null;
     return withTerritoryScope(
       this.prisma.db,
       actor.territoryIds,
@@ -82,6 +99,20 @@ export class PlacementsService {
               data: { placementId: result.placement.id, viaPlacement: true },
             },
             tx,
+          );
+        if (claimed && subjectKey)
+          await this.decisions.recordDecision(
+            {
+              decisionType: 'MATCHING',
+              subjectType: 'candidate',
+              subjectId: candidateId,
+              actorRole: actor.roles[0],
+              actorId: actor.userId,
+              context: { requirementId, viaPlacement: true },
+              label: 'accepted',
+              consentBasis: 'consent:v1',
+            },
+            { tx, subjectKey },
           );
         return result;
       },

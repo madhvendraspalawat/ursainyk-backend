@@ -62,3 +62,47 @@ test('no signal, disagreement minimum removed: false promotions stay under the t
   const noisy = promoted(run('null-noisy-learner', { ...THIRTY, signal: 0 }, 20, statsOnly, 0.05));
   assert.equal(noisy.length, 0);
 });
+
+// ── Harsher worlds ──────────────────────────────────────────────────────────
+// The worlds above are kind: showings are independent, the outcome depends
+// only on what the learner can see, and nothing moves a whole week at once.
+// These are not.
+
+const HARSH = { contention: true, hidden: 1, shock: 0.6 };
+const STATS_ONLY = { ...GATE_V1, minDisagreementObserved: 0, minDisagreementJoined: 0 };
+
+test('harsh, no signal: false promotions stay under the total, by the statistical conditions alone', () => {
+  // One seat per requirement, outcomes driven partly by what the learner
+  // cannot see, whole territory-weeks moving together.
+  const reps = 30;
+  const won = promoted(run('harsh-nosignal-statsOnly', { ...THIRTY, ...HARSH, signal: 0 }, reps, STATS_ONLY));
+  assert.ok(won.length <= GATE_V1.alphaTotal * reps, `${won.length} of ${reps} promoted`);
+  for (const r of won) assert.ok(Math.abs(r.trueUplift!) < 0.03, `true uplift ${r.trueUplift}`);
+});
+
+test('harsh, and nothing about a candidate matters at all: never promoted', () => {
+  // The boundary case: every ranker is exactly as good as every other, so
+  // any promotion is a false one.
+  const won = promoted(run('flat-statsOnly', { ...THIRTY, ...HARSH, flat: true }, 20, STATS_ONLY));
+  assert.equal(won.length, 0);
+});
+
+test('real signal survives what the learner cannot see and weeks that move together', () => {
+  const won = promoted(run('hidden-shock', { ...THIRTY, hidden: 1, shock: 0.6 }, 6));
+  assert.equal(won.length, 6);
+  for (const r of won) assert.ok(r.trueUplift! > 0.1, `true uplift ${r.trueUplift}`);
+});
+
+test('KNOWN LIMIT: with one seat contested by three showings, a real signal is promoted less often, never wrongly', () => {
+  // The estimate credits each showing with the months its own candidate
+  // worked. When three are shown for one seat only one can join, so a
+  // better candidate who loses the seat scores zero and the measured
+  // uplift shrinks. The gate then errs on the side of NOT promoting. This
+  // test pins that direction: fewer promotions is acceptable, a wrong one
+  // is not. Judging by requirement instead of by showing would fix the
+  // loss of power; it is not done (ADR-0021, "Not done here").
+  const out = run('contention', { ...THIRTY, contention: true }, 6);
+  const won = promoted(out);
+  assert.ok(won.length >= 1 && won.length < 6, `${won.length} of 6 promoted`);
+  for (const r of won) assert.ok(r.trueUplift! > 0, `true uplift ${r.trueUplift}`);
+});

@@ -20,6 +20,11 @@ export interface GateSpec {
   alphaTotal: number;
   /** Accept rate may not fall by more than this, relative to rules. */
   maxAcceptDropRel: number;
+  /**
+   * The share of people reached (shown at least once) may not fall by more
+   * than this many points below the rules'.
+   */
+  maxReachDrop: number;
   /** No territory with at least this many observed showings ... */
   territoryMinObserved: number;
   /**
@@ -43,6 +48,7 @@ export const GATE_V1: GateSpec = {
   minUpliftRel: 0.05,
   alphaTotal: 0.1,
   maxAcceptDropRel: 0.1,
+  maxReachDrop: 0.1,
   territoryMinObserved: 100,
   territoryMaxDropRel: 0.1,
   territoryAlpha: 0.01,
@@ -69,6 +75,7 @@ export const GATE_REASONS = [
   'UPLIFT_NOT_CERTAIN',
   'ESTIMATES_DISAGREE',
   'ACCEPT_RATE_DROPS',
+  'FEWER_PEOPLE_REACHED',
   'A_TERRITORY_DOES_WORSE',
 ] as const;
 export type GateReason = (typeof GATE_REASONS)[number];
@@ -98,6 +105,7 @@ export function promotionGate(e: Evaluation, spec: GateSpec = GATE_V1): GateVerd
   if (!(e.drUplift > 0)) reasons.push('ESTIMATES_DISAGREE');
   if (e.target.acceptRate < e.rules.acceptRate * (1 - spec.maxAcceptDropRel))
     reasons.push('ACCEPT_RATE_DROPS');
+  if (e.reach.target < e.reach.rules - spec.maxReachDrop) reasons.push('FEWER_PEOPLE_REACHED');
   const judged = e.perTerritory.filter((t) => t.observed >= spec.territoryMinObserved);
   if (judged.length > 0) {
     // One level shared among the territories judged (Bonferroni).

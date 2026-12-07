@@ -7,6 +7,7 @@ import { extractFeatures, FEATURE_KEYS, RULES_V1 } from '@ursainyk/engine-matchi
 import {
   alphaFor,
   alphaForLook,
+  always,
   ArtefactError,
   artefactScorer,
   buildArtefact,
@@ -125,7 +126,7 @@ test('hand-computed: the estimate weights each shown reward by one over its prop
   ];
   const w = zeros();
   w[0] = 5;
-  const e = evaluatePolicy(log, artefactScorer(artefact(w), 1), EVAL);
+  const e = evaluatePolicy(log, always(artefactScorer(artefact(w), 1)), EVAL);
 
   // Rules: shown and selected are A (3, 1/0.9), then both of slate two
   // (0 and 1, each 1/0.9). Mean = (3 + 0 + 1) / 3.
@@ -151,7 +152,7 @@ test('the rules judged against themselves: no uplift, no disagreement', () => {
       item({ ruleScore: 0.0, baseRank: 3, propensity: 0.1, shown: false }),
     ]),
   ];
-  const e = evaluatePolicy(log, rulesScorer, EVAL);
+  const e = evaluatePolicy(log, always(rulesScorer), EVAL);
   assert.equal(e.uplift, 0);
   assert.equal(e.upliftLowerBound, 0);
   assert.equal(e.drUplift, 0);
@@ -163,7 +164,7 @@ test('a censored showing counts for nothing, either way', () => {
     item({ ruleScore: 0.9, baseRank: 1, propensity: 1, shown: true, reward: 2 }),
     item({ ruleScore: 0.8, baseRank: 2, propensity: 1, shown: true, reward: null }), // censored
   ];
-  const e = evaluatePolicy([slate(base)], rulesScorer, EVAL);
+  const e = evaluatePolicy([slate(base)], always(rulesScorer), EVAL);
   assert.equal(e.observed, 1);
   near(e.rules.value, 2);
 });
@@ -181,7 +182,7 @@ test('at a level too small for the bootstrap to resolve, the bound is uplift −
   );
   const w = zeros();
   w[0] = 5;
-  const scorer = artefactScorer(artefact(w), 1);
+  const scorer = always(artefactScorer(artefact(w), 1));
   // Look 12: 0.1 × 6 / (π² × 144) ≈ 0.00042. 2000 draws have none to spare there.
   const tiny = alphaForLook(12, 0.1);
   const e = evaluatePolicy(log, scorer, { alpha: tiny, seed: seedOf('tiny') });
@@ -202,8 +203,54 @@ test('normal quantile at known points', () => {
   assert.throws(() => normalQuantile(0));
 });
 
+test('reach: the share of different people each ranker would show at least once', () => {
+  // Four people over two slates of one slot. Rules show A then C. A target
+  // that always prefers A (feature 0) shows A twice: half the reach.
+  const f = (v: number) => zeros().map((_, i) => (i === 0 ? v : 0));
+  const log = [
+    slate([
+      item({ subject: 'A', ruleScore: 0.9, baseRank: 1, features: f(1) }),
+      item({ subject: 'B', ruleScore: 0.5, baseRank: 2 }),
+    ], 1),
+    slate([
+      item({ subject: 'C', ruleScore: 0.9, baseRank: 1 }),
+      item({ subject: 'A', ruleScore: 0.5, baseRank: 2, features: f(1) }),
+      item({ subject: 'D', ruleScore: 0.1, baseRank: 3 }),
+    ], 1),
+  ];
+  const w = zeros();
+  w[0] = 5;
+  const e = evaluatePolicy(log, always(artefactScorer(artefact(w), 1)), EVAL);
+  near(e.reach.rules, 2 / 4);
+  near(e.reach.target, 1 / 4);
+});
+
+test('the ranker judged is the one each slate would be served: its territory’s share of the correction', () => {
+  const f = (v: number) => zeros().map((_, i) => (i === 0 ? v : 0));
+  const one = (territoryId: string) =>
+    slate(
+      [
+        item({ ruleScore: 0.9, baseRank: 1, propensity: 0.9, shown: true, reward: 1 }),
+        item({ ruleScore: 0.5, baseRank: 2, propensity: 0.1, shown: true, reward: 3, features: f(1) }),
+      ],
+      1,
+      territoryId,
+      territoryId,
+    );
+  const w = zeros();
+  w[0] = 1; // enough to overturn a 0.4 gap only at a share above 0.4
+  const a = artefact(w);
+  const share: Record<string, number> = { new: 0.1, old: 0.9 };
+  const e = evaluatePolicy([one('new'), one('old')], (s) => artefactScorer(a, share[s.territoryId]), EVAL);
+  // In the new territory the served ranker still agrees with rules; in the
+  // old one it does not.
+  assert.deepEqual(e.disagreement, { observed: 1, joined: 0 });
+  const full = evaluatePolicy([one('new'), one('old')], always(artefactScorer(a, 1)), EVAL);
+  assert.deepEqual(full.disagreement, { observed: 2, joined: 0 });
+});
+
 test('an empty log evaluates to nothing and cannot pass the gate', () => {
-  const e = evaluatePolicy([], rulesScorer, EVAL);
+  const e = evaluatePolicy([], always(rulesScorer), EVAL);
   assert.equal(e.observed, 0);
   assert.equal(e.upliftLowerBound, Number.NEGATIVE_INFINITY);
   assert.equal(promotionGate(e).passed, false);
@@ -222,7 +269,7 @@ test('the bootstrap replays from its seed', () => {
   );
   const w = zeros();
   w[0] = 5;
-  const run = () => evaluatePolicy(log, artefactScorer(artefact(w), 1), EVAL);
+  const run = () => evaluatePolicy(log, always(artefactScorer(artefact(w), 1)), EVAL);
   assert.deepEqual(run(), run());
 });
 
@@ -238,6 +285,7 @@ test('the gate constants', () => {
     minUpliftRel: 0.05,
     alphaTotal: 0.1,
     maxAcceptDropRel: 0.1,
+    maxReachDrop: 0.1,
     territoryMinObserved: 100,
     territoryMaxDropRel: 0.1,
     territoryAlpha: 0.01,
@@ -266,6 +314,7 @@ const passing = (): Evaluation => ({
   alpha: 0.06,
   drUplift: 0.04,
   disagreement: { observed: 80, joined: 20 },
+  reach: { target: 0.5, rules: 0.55 },
   perTerritory: [{ territoryId: 't', observed: 300, uplift: 0.05, rulesValue: 0.6, upliftSe: 0.05 }],
 });
 
@@ -282,6 +331,7 @@ test('each condition, failed alone, is named', () => {
     ['UPLIFT_NOT_CERTAIN', { upliftLowerBound: 0 }],
     ['ESTIMATES_DISAGREE', { drUplift: -0.001 }],
     ['ACCEPT_RATE_DROPS', { target: { ...passing().target, acceptRate: 0.26 } }],
+    ['FEWER_PEOPLE_REACHED', { reach: { target: 0.44, rules: 0.55 } }],
     ['A_TERRITORY_DOES_WORSE', { perTerritory: [{ territoryId: 't', observed: 300, uplift: -0.1, rulesValue: 0.6, upliftSe: 0.03 }] }],
   ];
   assert.deepEqual(cases.map(([reason]) => reason), [...GATE_REASONS]);

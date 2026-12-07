@@ -36,6 +36,11 @@ export interface LoggedItem {
   /** For shown items: was it accepted, and did the person join. */
   accepted?: boolean;
   joined?: boolean;
+  /**
+   * An opaque key for the person (their pseudonym), used only to count how
+   * many different people a ranker would reach.
+   */
+  subject?: string;
 }
 
 export interface LoggedSlate {
@@ -49,6 +54,16 @@ export interface LoggedSlate {
 
 /** Scores an item of a logged slate; higher is shown first. */
 export type Scorer = (item: LoggedItem) => number;
+
+/**
+ * The scorer a slate would have been drawn with. A promoted territory
+ * serves the rules plus a SHARE of the learned correction, and the share
+ * differs by territory: the ranker to judge is that one, slate by slate,
+ * not the full correction nobody would be served.
+ */
+export type SlateScorer = (slate: LoggedSlate) => Scorer;
+/** The same scorer for every slate. */
+export const always = (scorer: Scorer): SlateScorer => () => scorer;
 
 export const rulesScorer: Scorer = (item) => item.ruleScore;
 
@@ -153,6 +168,13 @@ export interface Evaluation {
    * them and rules would not. This is the evidence the uplift rests on.
    */
   disagreement: { observed: number; joined: number };
+  /**
+   * Of the different people who appear in the window's retrieval sets, the
+   * share each ranker would show at least once. A ranker that sends every
+   * suggestion to the same few people can raise the average and still be
+   * worse for the pool as a whole.
+   */
+  reach: { target: number; rules: number };
   perTerritory: {
     territoryId: string;
     observed: number;
@@ -178,15 +200,15 @@ export interface EvaluateOptions {
 }
 
 /**
- * Compare a target scorer with the rules on logged slates. The log must not
+ * Compare a target ranker with the rules on logged slates. The log must not
  * contain slates the target was fitted on.
  */
 export function evaluatePolicy(
   log: readonly LoggedSlate[],
-  target: Scorer,
+  target: SlateScorer,
   opts: EvaluateOptions,
 ): Evaluation {
-  const targetSets = log.map((s) => topK(s, target));
+  const targetSets = log.map((s) => topK(s, target(s)));
   const rulesSets = log.map((s) => topK(s, rulesScorer));
 
   const total = { target: zero(), rules: zero() };
@@ -202,6 +224,8 @@ export function evaluatePolicy(
   let observed = 0;
   let joined = 0;
   const disagreement = { observed: 0, joined: 0 };
+  const people = new Set<string>();
+  const reached = { target: new Set<string>(), rules: new Set<string>() };
   log.forEach((slate, i) => {
     const t = slateSums(slate, targetSets[i]);
     const r = slateSums(slate, rulesSets[i]);
@@ -215,6 +239,11 @@ export function evaluatePolicy(
     add(terr.target, t);
     add(terr.rules, r);
     slate.items.forEach((item, index) => {
+      if (item.subject !== undefined) {
+        people.add(item.subject);
+        if (targetSets[i].has(index)) reached.target.add(item.subject);
+        if (rulesSets[i].has(index)) reached.rules.add(item.subject);
+      }
       if (!item.shown || item.reward === null) return;
       observed++;
       if (item.joined) joined++;
@@ -266,6 +295,10 @@ export function evaluatePolicy(
     alpha: opts.alpha,
     drUplift: doublyRobustUplift(log, targetSets, rulesSets, opts.folds ?? 5, opts.l2 ?? 1),
     disagreement,
+    reach: {
+      target: people.size > 0 ? reached.target.size / people.size : 0,
+      rules: people.size > 0 ? reached.rules.size / people.size : 0,
+    },
     perTerritory: [...territories.entries()]
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([territoryId, s]) => {

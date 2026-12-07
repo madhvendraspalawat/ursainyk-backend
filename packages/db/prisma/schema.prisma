@@ -765,28 +765,29 @@ enum MatchMode {
 /// The matcher's state in one territory. A territory with no row is OFF with
 /// the defaults below. `version` guards concurrent edits.
 model MatchPolicyState {
-  territoryId                String    @id
-  territory                  Territory @relation(fields: [territoryId], references: [id])
-  mode                       MatchMode @default(OFF)
+  territoryId                String      @id
+  territory                  Territory   @relation(fields: [territoryId], references: [id])
+  mode                       MatchMode   @default(OFF)
   /// Stops generation at once, whatever the mode. Ops and Super Admin.
-  killSwitch                 Boolean   @default(false)
+  killSwitch                 Boolean     @default(false)
   /// The model a LEARNED territory serves.
   activeModelId              String?
+  activeModel                MatchModel? @relation(fields: [activeModelId], references: [id])
   /// Share of slots given to a candidate rules would not have shown.
-  explorationRate            Float     @default(0.1)
+  explorationRate            Float       @default(0.1)
   /// Share of requirements always ranked by rules, for comparison.
-  holdoutRate                Float     @default(0.2)
-  maxOpenPerCandidate        Int       @default(3)
-  suggestionTtlDays          Int       @default(7)
-  cooldownDays               Int       @default(14)
+  holdoutRate                Float       @default(0.2)
+  maxOpenPerCandidate        Int         @default(3)
+  suggestionTtlDays          Int         @default(7)
+  cooldownDays               Int         @default(14)
   firstPromotionApprovedAt   DateTime?
   firstPromotionApprovedById String?
   /// Automatic rollbacks since a person last approved a promotion here.
-  rollbackCount              Int       @default(0)
+  rollbackCount              Int         @default(0)
   lastRollbackAt             DateTime?
-  version                    Int       @default(1)
-  createdAt                  DateTime  @default(now())
-  updatedAt                  DateTime  @updatedAt
+  version                    Int         @default(1)
+  createdAt                  DateTime    @default(now())
+  updatedAt                  DateTime    @updatedAt
 }
 
 /// Which ranker a requirement's suggestions come from (ADR-0021). Assigned
@@ -939,7 +940,7 @@ enum MatchModelStatus {
 /// transaction. Nothing about a model changes after it is written except
 /// its status.
 model MatchModel {
-  id                   String            @id @default(uuid(7))
+  id                   String             @id @default(uuid(7))
   createdAt            DateTime
   kind                 String
   trainerVersion       String
@@ -952,9 +953,10 @@ model MatchModel {
   artefact             Json
   /// SHA-256 of the artefact, checked every time it is loaded.
   artefactSha256       String
-  status               MatchModelStatus  @default(CANDIDATE)
+  status               MatchModelStatus   @default(CANDIDATE)
   evaluations          MatchEvaluation[]
   promotions           MatchPromotion[]
+  servedBy             MatchPolicyState[]
 }
 
 /// One look at a model: judged against rules on a window it was not fitted

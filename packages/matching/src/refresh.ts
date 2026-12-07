@@ -1,6 +1,7 @@
 import { withGlobalScope, type Db } from '@ursainyk/db';
 import { generateForRequirement, type GenerateOutcome } from './generate';
 import { expireDueSuggestions, withdrawForPlacedCandidate } from './lifecycle';
+import { MATCHER_ACTOR } from './policy';
 
 /**
  * The events that can change who should be suggested for a requirement
@@ -138,6 +139,27 @@ export async function noteAllOpenRequirements(db: Db, now: Date): Promise<number
   return noteRequirements(db, ids, 'sweep', now);
 }
 
+/**
+ * A generation that ended in an error, recorded against the requirement's
+ * territory. The monitor reads these: a territory on a learned ranker where
+ * the matcher keeps failing is taken back to rules.
+ */
+async function recordFailure(db: Db, requirementId: string, now: Date): Promise<void> {
+  const requirement = await withGlobalScope(db, (tx) =>
+    tx.requirement.findUnique({ where: { id: requirementId }, select: { territoryId: true } }),
+  );
+  if (!requirement?.territoryId) return;
+  await db.matchPolicyEvent.create({
+    data: {
+      territoryId: requirement.territoryId,
+      at: now,
+      kind: 'GENERATION_FAILED',
+      actorType: 'service',
+      actorId: MATCHER_ACTOR,
+    },
+  });
+}
+
 /** Tries before a note that keeps failing is dropped. */
 export const MAX_NOTE_ATTEMPTS = 5;
 
@@ -160,7 +182,13 @@ export interface RoundResult {
  */
 export async function runMatchingRound(
   db: Db,
-  opts: { now: Date; limit: number; onError?: (requirementId: string, error: unknown) => void },
+  opts: {
+    now: Date;
+    limit: number;
+    onError?: (requirementId: string, error: unknown) => void;
+    /** The generator. Tests pass one that fails. */
+    generate?: typeof generateForRequirement;
+  },
 ): Promise<RoundResult> {
   const { now } = opts;
   const result: RoundResult = { expired: 0, looked: 0, generated: 0, failed: 0 };
@@ -173,13 +201,14 @@ export async function runMatchingRound(
   for (const note of notes) {
     let outcome: GenerateOutcome;
     try {
-      outcome = await generateForRequirement(db, note.requirementId, {
+      outcome = await (opts.generate ?? generateForRequirement)(db, note.requirementId, {
         now,
         trigger: note.reason,
       });
     } catch (error) {
       result.failed++;
       opts.onError?.(note.requirementId, error);
+      await recordFailure(db, note.requirementId, now);
       // A note that keeps failing must not hold up the others: it goes to
       // the back of the line, and after a few tries it is dropped. The
       // nightly sweep will note the requirement again.

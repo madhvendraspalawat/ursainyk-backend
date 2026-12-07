@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { withGlobalScope, type Db, type Prisma } from '@ursainyk/db';
 import { periodOf } from '@ursainyk/engine-billing';
 import {
+  alphaFor,
   alphaForLook,
   artefactScorer,
   buildArtefact,
@@ -16,7 +17,7 @@ import {
   type LoggedSlate,
 } from '@ursainyk/engine-learning';
 import { FEATURE_KEYS, FEATURE_SCHEMA_VERSION } from '@ursainyk/engine-matching';
-import { artefactHash, sha256 } from './models';
+import { artefactHash, sha256, syncModelStatus } from './models';
 import { changePolicyAsMatcher, lockTerritoryRow, MATCHER_ACTOR } from './policy';
 import { computeRewards } from './rewards';
 
@@ -118,6 +119,7 @@ async function loadLog(db: Db, before: Date): Promise<LoadedSlate[]> {
             shown: true,
             ruleScore: true,
             features: true,
+            subjectKey: true,
             exposure: {
               select: {
                 id: true,
@@ -155,6 +157,7 @@ async function loadLog(db: Db, before: Date): Promise<LoadedSlate[]> {
         reward: observed ? label!.reward : null,
         accepted: item.exposure?.outcome === 'ACCEPTED',
         joined: label?.joined ?? false,
+        subject: item.subjectKey,
       });
     }
     return {
@@ -168,6 +171,21 @@ async function loadLog(db: Db, before: Date): Promise<LoadedSlate[]> {
       rowKeys,
     };
   });
+}
+
+/**
+ * The share of a learned correction each territory serves: by its settled,
+ * counted outcomes (ADR-0021). The generator and the judge both use this.
+ */
+export async function servedShares(db: Db): Promise<Map<string, number>> {
+  const counts = await withGlobalScope(db, (tx) =>
+    tx.matchReward.groupBy({
+      by: ['territoryId'],
+      where: { status: 'FINAL', censored: false },
+      _count: true,
+    }),
+  );
+  return new Map(counts.map((c) => [c.territoryId, alphaFor(c._count)]));
 }
 
 /** The figures a verdict rests on, without the per-item detail. */
@@ -185,6 +203,7 @@ function summary(e: Evaluation): Prisma.InputJsonObject {
     upliftLowerBound: Number.isFinite(e.upliftLowerBound) ? e.upliftLowerBound : null,
     drUplift: e.drUplift,
     disagreement: { ...e.disagreement },
+    reach: { ...e.reach },
     perTerritory: e.perTerritory.map((t) => ({
       ...t,
       upliftSe: Number.isFinite(t.upliftSe) ? t.upliftSe : null,
@@ -265,13 +284,20 @@ export async function runLearningCycle(
   });
 
   const alpha = alphaForLook(look, GATE_V1.alphaTotal);
-  // The full correction is judged. A territory serves only a share of it at
-  // first, which lies between this and rules.
-  const evaluation = evaluatePolicy(window, artefactScorer(artefact, 1), {
-    alpha,
-    seed: opts.seed ?? randomBytes(16).toString('hex'),
-    l2: TRAIN_L2,
-  });
+  // What is judged is what would be served: in each territory the rules
+  // plus that territory's share of the correction, by its own settled
+  // outcomes. A territory with few of them serves, and is judged on, a
+  // ranker that barely differs from rules.
+  const share = await servedShares(db);
+  const evaluation = evaluatePolicy(
+    window,
+    (slate) => artefactScorer(artefact, share.get(slate.territoryId) ?? 0),
+    {
+      alpha,
+      seed: opts.seed ?? randomBytes(16).toString('hex'),
+      l2: TRAIN_L2,
+    },
+  );
   const verdict = promotionGate(evaluation, GATE_V1);
   const recorded = await db.matchEvaluation.create({
     data: {
@@ -343,12 +369,13 @@ async function applyPassedModel(
 
       if (state.mode === 'LEARNED') {
         if (state.activeModelId === modelId) return;
-        await tx.matchModel.update({ where: { id: modelId }, data: { status: 'ACTIVE' } });
         await changePolicyAsMatcher(tx, state, {
           data: { activeModelId: modelId },
           kind: 'MODEL_UPDATED',
           detail: { modelId, evaluationId },
         });
+        await syncModelStatus(tx, modelId);
+        await syncModelStatus(tx, state.activeModelId);
         out.updated++;
         return;
       }
@@ -362,12 +389,12 @@ async function applyPassedModel(
         state.firstPromotionApprovedAt === null ||
         state.rollbackCount >= ROLLBACKS_BEFORE_APPROVAL;
       if (!needsPerson) {
-        await tx.matchModel.update({ where: { id: modelId }, data: { status: 'ACTIVE' } });
         await changePolicyAsMatcher(tx, state, {
           data: { mode: 'LEARNED', activeModelId: modelId },
           kind: 'PROMOTED_AUTO',
           detail: { modelId, evaluationId },
         });
+        await syncModelStatus(tx, modelId);
         out.promoted++;
         return;
       }

@@ -73,5 +73,5 @@ export async function lockTerritoryRow(
   tx: Prisma.TransactionClient,
   territoryId: string,
 ): Promise<void> {
-  await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT 1 FROM "Territory" WHERE "id" = ${territoryId} FOR NO KEY UPDATE`;
 }

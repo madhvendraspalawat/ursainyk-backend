@@ -243,7 +243,18 @@ export async function generateForRequirement(
         where: { requirementId },
         select: { id: true, candidateId: true, status: true, updatedAt: true },
       });
-      const open = pairSuggestions.filter((s) => s.status === 'SUGGESTED').length;
+      // People already being worked on for this requirement: suggestions
+      // still open, and candidates the centre has taken into its pipeline
+      // and not yet placed. Without the second, every accepted suggestion
+      // would free a slot and the matcher would keep sending three more
+      // per seat for as long as candidates lasted.
+      const inPipeline = placements.filter(
+        (p) =>
+          (p.stage === 'MET' || p.stage === 'SUITABLE' || p.stage === 'CALLBACK') &&
+          now.getTime() - p.updatedAt.getTime() <= LATE_PIPELINE_DAYS * DAY_MS,
+      ).length;
+      const open =
+        pairSuggestions.filter((s) => s.status === 'SUGGESTED').length + inPipeline;
       const slots = newSlots(remaining, open);
       if (slots === 0) return skip('ENOUGH_OPEN', withdrawn);
 
@@ -393,7 +404,7 @@ export async function generateForRequirement(
           // The territory serves more of the correction as it has more
           // settled outcomes of its own.
           const settled = await tx.matchReward.count({
-            where: { territoryId, status: { not: 'OPEN' }, censored: false },
+            where: { territoryId, status: 'FINAL', censored: false },
           });
           alpha = alphaFor(settled);
           ranker = learnedRanker(artefact, alpha);
