@@ -59,6 +59,9 @@ importers:
       '@ursainyk/log':
         specifier: workspace:^
         version: link:../../packages/log
+      '@ursainyk/matching':
+        specifier: workspace:^
+        version: link:../../packages/matching
       '@ursainyk/parser':
         specifier: workspace:^
         version: link:../../packages/parser
@@ -355,6 +358,25 @@ importers:
       tsx:
         specifier: ^4.20.0
         version: 4.23.12
+      typescript:
+        specifier: ~5.9.3
+        version: 5.9.3
+
+  packages/matching:
+    dependencies:
+      '@ursainyk/db':
+        specifier: workspace:^
+        version: link:../db
+      '@ursainyk/engine-matching':
+        specifier: workspace:^
+        version: link:../engine-matching
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      '@ursainyk/config':
+        specifier: workspace:*
+        version: link:../config
       typescript:
         specifier: ~5.9.3
         version: 5.9.3

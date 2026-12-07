@@ -86,6 +86,12 @@ export const ORIGINAL_FACT = {
   supersedesId: null,
 } as const satisfies Prisma.VerificationWhereInput;
 
+/**
+ * The account suggestions from the matcher are attributed to (ADR-0021).
+ * Created by migration: disabled, no credential, no role.
+ */
+export const SYSTEM_MATCHER_ID = '00000000-0000-7000-8000-000000000001';
+
 // ── Advisory locks for billing and corrections (ADR-0013, ADR-0015) ─────────
 //
 // Transaction-scoped, released at commit or rollback. Both use the
@@ -95,7 +101,7 @@ export const ORIGINAL_FACT = {
 
 const LOCK_NS_PERIOD = 4101;
 const LOCK_NS_PERSON_MONTH = 4102;
-// 4103 is reserved for matching (ADR-0021).
+const LOCK_NS_MATCH_TERRITORY = 4103;
 const LOCK_NS_INTAKE_PHONE = 4104;
 
 function periodKey(period: string): number {
@@ -166,6 +172,18 @@ export async function lockIntakePhone(
   phone: string,
 ): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_INTAKE_PHONE}::int, hashtext(${phone}))`;
+}
+
+/**
+ * Exclusive lock on one territory's matching (ADR-0021). The matcher holds
+ * it while it generates for a requirement, so two generations in a territory
+ * never count the same candidate's open suggestions at once.
+ */
+export async function lockMatchTerritory(
+  tx: Prisma.TransactionClient,
+  territoryId: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK_NS_MATCH_TERRITORY}::int, hashtext(${territoryId}))`;
 }
 
 // ── Readiness probe ─────────────────────────────────────────────────────────

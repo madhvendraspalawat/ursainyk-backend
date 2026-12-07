@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import {
   SuggestionCreateSchema,
   SuggestionDismissSchema,
@@ -47,6 +55,13 @@ export class MatchingController {
       'dismiss',
       SuggestionDismissSchema.parse(body ?? {}),
     );
+  }
+
+  @Post('requirements/:id/refresh')
+  @HttpCode(202)
+  @Require('match_suggestion:create')
+  refresh(@Param('id') id: string) {
+    return this.matching.refresh(IdSchema.parse(id));
   }
 
   @Get('overview')

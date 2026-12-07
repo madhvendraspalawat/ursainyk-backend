@@ -494,6 +494,10 @@ model MatchSuggestion {
   dismissNote        String?
   /// Why it was withdrawn: a fixed code.
   withdrawReasonCode String?
+  /// The showing this row currently stands for (ADR-0021). Null for a
+  /// suggestion a person made.
+  currentExposureId  String?
+  exposures          MatchExposure[]
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
 
@@ -777,6 +781,116 @@ model MatchPolicyState {
   version              Int       @default(1)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
+}
+
+/// Which ranker a requirement's suggestions come from (ADR-0021). Assigned
+/// once per requirement and kept.
+enum MatchArm {
+  RULES
+  /// Always ranked by rules, whatever the territory's mode: the comparison group.
+  RULES_HOLDOUT
+  LEARNED
+}
+
+/// One generation of suggestions for a requirement that showed at least one
+/// new candidate (ADR-0021). Append-only. With its items it records what was
+/// shown, what could have been, and with what probability.
+model MatchSlate {
+  id                   String   @id @default(uuid(7))
+  requirementId        String
+  territoryId          String
+  generatedAt          DateTime
+  /// What prompted it: an event name, 'sweep', or 'manual'.
+  trigger              String
+  arm                  MatchArm
+  /// The ranker that ordered the retrieval set, e.g. 'rules-v1'.
+  policyVersion        String
+  modelId              String?
+  /// Weight of the learned part; 0 under rules.
+  alpha                Float    @default(0)
+  featureSchemaVersion Int
+  explorationRate      Float
+  /// 32 hex characters. The slate replays exactly from it.
+  seed                 String
+  /// Slots asked for, and the size of the retrieval set.
+  k                    Int
+  retrievalSize        Int
+  /// Candidates that passed every filter.
+  eligibleCount        Int
+  remainingHeadcount   Int
+  /// How many candidates each filter turned away. Counts only.
+  filterStats          Json
+  items                MatchSlateItem[]
+
+  @@index([requirementId, generatedAt])
+  @@index([territoryId, generatedAt])
+}
+
+/// One candidate in a slate's retrieval set, shown or not. Append-only; the
+/// one change allowed is erasure. Keyed by pseudonym, never by candidate id
+/// (ADR-0012, ADR-0021).
+model MatchSlateItem {
+  id          String     @id @default(uuid(7))
+  slateId     String
+  slate       MatchSlate @relation(fields: [slateId], references: [id])
+  territoryId String
+  /// Pseudonym from SubjectPseudonym.
+  subjectKey  String
+  /// 1-based place in the ranked retrieval set.
+  baseRank    Int
+  shown       Boolean
+  /// Shown from outside the top picks, in place of one of them.
+  explored    Boolean
+  /// 1-based place in the list as shown; null if not shown.
+  position    Int?
+  /// The chance this candidate had of being shown.
+  propensity  Float
+  ruleScore   Float?
+  policyScore Float?
+  /// Feature values as seen when the slate was drawn. No personal data.
+  features    Json?
+  erasedAt    DateTime?
+  exposure    MatchExposure?
+
+  @@index([slateId])
+  @@index([subjectKey])
+}
+
+enum ExposureOutcome {
+  OPEN
+  ACCEPTED
+  DISMISSED
+  EXPIRED
+  WITHDRAWN
+}
+
+/// One time a pair was shown to a centre, and what became of it (ADR-0021).
+/// A suggestion row is reused when a pair is shown again; its exposures are
+/// not. The outcome is written once.
+model MatchExposure {
+  id           String          @id @default(uuid(7))
+  suggestionId String
+  suggestion   MatchSuggestion @relation(fields: [suggestionId], references: [id])
+  slateItemId  String          @unique
+  slateItem    MatchSlateItem  @relation(fields: [slateItemId], references: [id])
+  territoryId  String
+  shownAt      DateTime
+  outcome      ExposureOutcome @default(OPEN)
+  outcomeAt    DateTime?
+  /// For WITHDRAWN: why. Says whether the cause lay outside the suggestion.
+  reasonCode   String?
+
+  @@index([suggestionId])
+  @@index([territoryId, outcome])
+}
+
+/// A requirement whose suggestions should be looked at again. One row per
+/// requirement; removed once handled.
+model MatchRefreshRequest {
+  requirementId String   @id
+  requestedAt   DateTime @default(now())
+  /// What asked for it: an event name, 'sweep', or 'manual'.
+  reason        String
 }
 
 /// Every change to a territory's matcher state. Append-only.

@@ -392,6 +392,15 @@ export const ENDPOINTS: EndpointSpec[] = [
     successStatus: 201,
   },
   {
+    method: 'post',
+    path: '/matching/requirements/{id}/refresh',
+    tag: 'matching',
+    summary:
+      'Ask the matcher to look at a requirement again on its next round. It decides for itself whether to suggest anyone',
+    permission: 'match_suggestion:create',
+    successStatus: 202,
+  },
+  {
     method: 'get',
     path: '/matching/overview',
     tag: 'matching',

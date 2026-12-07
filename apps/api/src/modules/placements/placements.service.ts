@@ -63,12 +63,60 @@ export class PlacementsService {
           candidateId,
           requirementId,
         );
-        // Last statement: the audit chain lock is held from here to commit.
+        // The centre placed someone who was also suggested to it: that is
+        // the suggestion accepted, not one left to lapse (ADR-0021).
+        const claimed = result.created
+          ? await this.claimOpenSuggestion(tx, actor, result.placement)
+          : null;
+        // Audit rows last: the chain lock is held from here to commit.
         if (result.created)
           await this.auditCreated(actor, result.placement.id, tx);
+        if (claimed)
+          await this.audit.record(
+            {
+              actorType: 'user',
+              actorId: actor.userId,
+              action: 'match.accept',
+              entity: 'MatchSuggestion',
+              entityId: claimed,
+              data: { placementId: result.placement.id, viaPlacement: true },
+            },
+            tx,
+          );
         return result;
       },
     );
+  }
+
+  /**
+   * Mark the pair's open suggestion, if there is one, as accepted by this
+   * actor, and record the outcome on the showing it stands for.
+   * @returns the suggestion's id, or null if there was none open
+   */
+  private async claimOpenSuggestion(
+    tx: Prisma.TransactionClient,
+    actor: AuthUser,
+    placement: Placement,
+  ): Promise<string | null> {
+    const pair = {
+      requirementId: placement.requirementId,
+      candidateId: placement.candidateId,
+    };
+    const now = this.clock.now();
+    const { count } = await tx.matchSuggestion.updateMany({
+      where: { ...pair, status: 'SUGGESTED' },
+      data: { status: 'ACCEPTED', decidedById: actor.userId, decidedAt: now },
+    });
+    if (count === 0) return null;
+    const suggestion = await tx.matchSuggestion.findUniqueOrThrow({
+      where: { requirementId_candidateId: pair },
+    });
+    if (suggestion.currentExposureId)
+      await tx.matchExposure.updateMany({
+        where: { id: suggestion.currentExposureId, outcome: 'OPEN' },
+        data: { outcome: 'ACCEPTED', outcomeAt: now },
+      });
+    return suggestion.id;
   }
 
   /** Audit row for a placement that was really created. Call inside the creating transaction. */

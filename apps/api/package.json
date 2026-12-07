@@ -1,7 +1,7 @@
 {
   "name": "api",
   "version": "0.0.1",
-  "description": "Nabhahita API — NestJS REST + OpenAPI, modular monolith",
+  "description": "Nabhahita API \u2014 NestJS REST + OpenAPI, modular monolith",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -37,6 +37,7 @@
     "@ursainyk/engine-scoring": "workspace:^",
     "@ursainyk/env": "workspace:^",
     "@ursainyk/log": "workspace:^",
+    "@ursainyk/matching": "workspace:^",
     "@ursainyk/parser": "workspace:^",
     "@ursainyk/rbac": "workspace:^",
     "argon2": "^0.45.1",

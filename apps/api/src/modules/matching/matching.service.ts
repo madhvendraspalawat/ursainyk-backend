@@ -14,6 +14,7 @@ import {
   withTerritoryScope,
   type MatchSuggestion,
 } from '@ursainyk/db';
+import { requestRefresh } from '@ursainyk/matching';
 import { scopeOf } from '@ursainyk/rbac';
 import { AuditService } from '../audit/audit.service';
 import { DecisionService } from '../audit/decision.service';
@@ -119,6 +120,8 @@ export class MatchingService {
                 expiresAt: null,
                 explanation: Prisma.DbNull,
                 withdrawReasonCode: null,
+                // A person's proposal is not a showing by the matcher.
+                currentExposureId: null,
               },
             });
       const row = await tx.matchSuggestion.findUniqueOrThrow({
@@ -225,6 +228,7 @@ export class MatchingService {
         if (created)
           await this.placements.auditCreated(actor, placement.id, tx);
         if (count === 1) {
+          await this.closeExposure(tx, current, 'ACCEPTED');
           await this.audit.record(
             {
               actorType: 'user',
@@ -301,6 +305,7 @@ export class MatchingService {
           `already ${current.status.toLowerCase()}`,
         );
       }
+      await this.closeExposure(tx, current, 'DISMISSED');
       await this.audit.record(
         {
           actorType: 'user',
@@ -345,6 +350,44 @@ export class MatchingService {
       items: rows,
       nextCursor: rows.length === q.limit ? rows[rows.length - 1].id : null,
     };
+  }
+
+  /**
+   * Record the outcome on the showing this suggestion stands for, if the
+   * matcher made it (ADR-0021). The outcome is written once.
+   */
+  private async closeExposure(
+    tx: Prisma.TransactionClient,
+    suggestion: MatchSuggestion,
+    outcome: 'ACCEPTED' | 'DISMISSED',
+  ): Promise<void> {
+    if (!suggestion.currentExposureId) return;
+    await tx.matchExposure.updateMany({
+      where: { id: suggestion.currentExposureId, outcome: 'OPEN' },
+      data: { outcome, outcomeAt: suggestion.decidedAt ?? this.clock.now() },
+    });
+  }
+
+  /**
+   * Ask the matcher to look at a requirement again. It only leaves a note:
+   * the matcher picks it up on its next round, and decides for itself
+   * whether anything is to be done.
+   */
+  async refresh(requirementId: string): Promise<{ requested: true }> {
+    const found = await withGlobalScope(this.prisma.db, (tx) =>
+      tx.requirement.findUnique({
+        where: { id: requirementId },
+        select: { id: true },
+      }),
+    );
+    if (!found) throw new NotFoundException('requirement not found');
+    await requestRefresh(
+      this.prisma.db,
+      requirementId,
+      'manual',
+      this.clock.now(),
+    );
+    return { requested: true };
   }
 
   /** Territory-level counts: open demand vs approved supply — Ops overview. */

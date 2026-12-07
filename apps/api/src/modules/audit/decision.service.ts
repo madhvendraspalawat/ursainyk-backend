@@ -125,6 +125,21 @@ export class DecisionService {
         erasedAt: new Date(),
       },
     });
+    // What the matcher logged about the person (ADR-0021): the features and
+    // scores go. The rows stay, keyed by a pseudonym that after the delete
+    // below leads to nobody.
+    if (subjectType === 'candidate')
+      await withGlobalScope(this.prisma.db, (tx) =>
+        tx.matchSlateItem.updateMany({
+          where: { subjectKey: pseudonym.key, erasedAt: null },
+          data: {
+            features: Prisma.DbNull,
+            ruleScore: null,
+            policyScore: null,
+            erasedAt: new Date(),
+          },
+        }),
+      );
     await this.prisma.db.subjectPseudonym.delete({
       where: { subjectType_subjectId: { subjectType, subjectId } },
     });

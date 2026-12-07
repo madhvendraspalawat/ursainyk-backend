@@ -3047,6 +3047,45 @@
         }
       }
     },
+    "/matching/requirements/{id}/refresh": {
+      "post": {
+        "tags": [
+          "matching"
+        ],
+        "summary": "Ask the matcher to look at a requirement again on its next round. It decides for itself whether to suggest anyone",
+        "operationId": "post_matching_requirements_id_refresh",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation failed (zod issues in body)"
+          },
+          "401": {
+            "description": "Missing/invalid token, or TOTP required"
+          },
+          "403": {
+            "description": "Role lacks the required permission"
+          }
+        },
+        "x-required-permission": "match_suggestion:create"
+      }
+    },
     "/matching/overview": {
       "get": {
         "tags": [
